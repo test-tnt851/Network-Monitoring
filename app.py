@@ -29,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.3"
+APP_VERSION = "2.4"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -41,8 +41,23 @@ st.markdown("""
 [data-testid="stSidebar"] {border-right:1px solid color-mix(in srgb,currentColor 12%,transparent); min-width:245px;}
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.38rem;}
 [data-testid="stSidebar"] [data-testid="stSidebarContent"] {padding-top:1rem;}
-.tl-logo-frame {display:flex;align-items:center;justify-content:center;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow:hidden;background:#fff;border:1px solid rgba(16,36,58,.08);border-radius:13px;padding:15px 18px;margin:0 0 .8rem;box-shadow:0 1px 4px rgba(16,36,58,.10);}
-.tl-logo-frame img {display:block;width:100% !important;max-width:100% !important;min-width:0;height:auto !important;object-fit:contain;box-sizing:border-box;flex:0 1 auto;margin:0;}
+.st-key-tl_brand_home {width:100%;min-width:0;}
+[data-testid="stSidebar"] .st-key-tl_brand_home button {
+    display:flex !important;box-sizing:border-box !important;width:100% !important;max-width:100% !important;
+    min-width:0 !important;min-height:94px !important;aspect-ratio:2.65/1;
+    height:auto !important;align-items:center;justify-content:center;
+    background-color:#fff !important;background-origin:content-box !important;
+    background-position:center !important;background-repeat:no-repeat !important;background-size:contain !important;
+    padding:15px 18px !important;border:1px solid rgba(16,36,58,.08) !important;
+    border-radius:13px !important;box-shadow:0 1px 4px rgba(16,36,58,.10);
+    color:transparent !important;cursor:pointer !important;overflow:hidden;
+}
+[data-testid="stSidebar"] .st-key-tl_brand_home button > * {opacity:0 !important;}
+[data-testid="stSidebar"] .st-key-tl_brand_home button:hover {
+    background-color:#fff !important;border-color:rgba(37,99,235,.5) !important;
+    box-shadow:0 2px 8px rgba(37,99,235,.14);
+}
+[data-testid="stSidebar"] .st-key-tl_brand_home button:focus-visible {outline:3px solid #60a5fa;outline-offset:2px;}
 .st-key-tl_summary {margin-bottom:1.05rem;}
 .tl-overview-intro {padding:0 0 .65rem;}
 .tl-overview-intro .tl-intro-lead {font-size:clamp(1.02rem,1.4vw,1.23rem);font-weight:600;line-height:1.4;margin:0 0 .65rem;color:inherit;opacity:.85;}
@@ -84,16 +99,27 @@ def logo_bytes_as_text(path):
     return base64.b64encode(Path(path).read_bytes()).decode("ascii")
 
 def render_brand():
+    """The accessible Streamlit button uses the existing logo as its image.
+    Navigation stays in this session, so clicking it does not discard a scan."""
     if LOGO_PATH.is_file():
         encoded = logo_bytes_as_text(str(LOGO_PATH))
         st.markdown(
-            f'<div class="tl-logo-frame"><img src="data:image/png;base64,{encoded}" '
-            'alt="ThreatLens — Intelligent Network Traffic Analyser"></div>',
+            '<style>[data-testid="stSidebar"] .st-key-tl_brand_home button {'
+            f'background-image:url("data:image/png;base64,{encoded}") !important;'
+            '}</style>',
             unsafe_allow_html=True,
         )
+        with st.container(key="tl_brand_home"):
+            st.button(
+                "ThreatLens — return to Overview",
+                key="nav_brand_home",
+                use_container_width=True,
+                on_click=change_page,
+                args=("Overview",),
+            )
     else:
-        st.markdown("## ThreatLens")
-        st.caption("Intelligent Network Traffic Analyser")
+        st.button("ThreatLens — return to Overview", key="nav_brand_home",
+                  use_container_width=True, on_click=change_page, args=("Overview",))
 
 # Load only the trusted model files created in your own Colab notebook.
 @st.cache_resource
