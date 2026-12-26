@@ -29,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -43,7 +43,6 @@ st.markdown("""
 [data-testid="stSidebar"] [data-testid="stSidebarContent"] {padding-top:1rem;}
 .tl-logo-frame {display:flex;align-items:center;justify-content:center;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow:hidden;background:#fff;border:1px solid rgba(16,36,58,.08);border-radius:13px;padding:15px 18px;margin:0 0 .8rem;box-shadow:0 1px 4px rgba(16,36,58,.10);}
 .tl-logo-frame img {display:block;width:100% !important;max-width:100% !important;min-width:0;height:auto !important;object-fit:contain;box-sizing:border-box;flex:0 1 auto;margin:0;}
-.tl-justified {text-align:justify;text-justify:inter-word;line-height:1.65;margin:0 0 .75rem;}
 .st-key-tl_summary {margin-bottom:1.05rem;}
 [data-testid="stSidebar"] button {min-height:41px; border-radius:7px; justify-content:flex-start; text-align:left; font-weight:550; transition:background .16s ease,border-color .16s ease;}
 [data-testid="stSidebar"] button[kind="secondary"] {border-color:transparent;background:transparent;}
@@ -91,9 +90,6 @@ def render_brand():
     else:
         st.markdown("## ThreatLens")
         st.caption("Intelligent Network Traffic Analyser")
-
-def justified_paragraph(text):
-    st.markdown(f'<p class="tl-justified">{html.escape(text)}</p>',unsafe_allow_html=True)
 
 # Load only the trusted model files created in your own Colab notebook.
 @st.cache_resource
@@ -257,7 +253,6 @@ navigation = [
     ("Analytics", ":material/analytics:"),
     ("Reports", ":material/description:"),
     ("Scan History", ":material/history:"),
-    ("Settings", ":material/settings:"),
 ]
 legacy_pages = {"Dashboard": "Overview", "Traffic Detection": "New Scan",
                 "Traffic Analytics": "Analytics", "Traffic Tracking": "Traffic Investigation",
@@ -834,7 +829,6 @@ with page_content.container():
                 st.write("No model verdict is available. Inspect Traffic Tracking and obtain a compatible capture.")
             else:
                 st.write("Continue monitoring and review unusual endpoint patterns. A Normal prediction is not proof of safety.")
-        st.caption("Reports describe offline model predictions, not confirmed attack events. This provisional model has no independent validation.")
         if capture and capture.get("used_for_training"):
             st.warning("This report describes a training capture, not an independent evaluation.")
 
@@ -928,23 +922,3 @@ with page_content.container():
                 st.rerun()
 
         st.caption("Clearing your current scan does not erase saved records.")
-
-    # 7. SETTINGS
-    elif page == "Settings":
-        with st.container(border=True):
-            st.subheader("Detection model")
-            for col,label,value in zip(st.columns(3),["Algorithm","Input features","Trees"],
-                                      ["Random Forest",str(len(selected_features)),str(model.n_estimators)]):
-                col.metric(label,value)
-            with st.expander("Feature list and model parameters"):
-                justified_paragraph("The fitted model uses capture-level training labels and has not been independently evaluated. The original CICIDS2017 model's accuracy does not apply to this model. Inference is limited to eligible IPv4 TCP flows; other observed flows remain unclassified. Attack predictions require investigation and are not confirmed DoS/DDoS incidents. Observed source and destination addresses are derived from the first packet of each flow and do not establish attacker or victim identity.")
-                st.dataframe(pd.DataFrame({"Feature":selected_features}),hide_index=True,use_container_width=True)
-                st.json({k:v for k,v in model.get_params().items()})
-            st.download_button("Download model profile",data=(BASE_DIR/"Model_Profile.json").read_bytes(),file_name="Model_Profile.json",mime="application/json")
-        with st.container(border=True):
-            st.subheader("Appearance")
-            justified_paragraph("Use the Streamlit menu (⋮) → Settings → Theme to switch between light and dark appearance. Charts follow the selected theme; the logo stays on a light background.")
-        with st.container(border=True):
-            st.subheader("Data and privacy")
-            justified_paragraph("This app analyses uploaded traffic offline; it does not capture or monitor live interfaces. Results remain in the session unless you explicitly save them from Scan History. Saved history is shared on the server and may reset. Only analyse authorised traffic and use a private or local deployment for sensitive data.")
-            justified_paragraph("To clear results without deleting saved scans, use Clear current scan in the sidebar.")
