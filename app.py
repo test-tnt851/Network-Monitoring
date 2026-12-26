@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import sqlite3
 import time
 import uuid
@@ -12,6 +13,8 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from pcap_processor import extract_pcap, FEATURES as PCAP_FEATURES
+from traffic_tracking import build_tracking, endpoint_table, render_tracking
 
 st.set_page_config(
     page_title="Intelligent Network Traffic Monitoring",
@@ -124,6 +127,10 @@ def init_history():
                 created_at TEXT NOT NULL
             )
         """)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(scans)")}
+        if "capture_json" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN capture_json TEXT")
+
 
 def statistics(results):
     total = len(results)
@@ -137,24 +144,37 @@ def result_path(scan_id):
         raise ValueError("Invalid scan identifier.")
     return RESULTS_DIR / f"{scan_id}.csv.gz"
 
+def tracking_path(scan_id):
+    return result_path(scan_id).with_name(f"{scan_id}_tracking.csv.gz")
+
+
 def save_scan(file_name, analyzed_time, original_count, removed_count,
-              results, prediction_time):
+              results, prediction_time, tracking=None, capture_stats=None):
     scan_id = uuid.uuid4().hex
     path = result_path(scan_id)
     temporary = path.with_suffix(".tmp")
+    track_path = tracking_path(scan_id)
+    track_temp = track_path.with_suffix(".tmp")
     total, normal, ddos, _ = statistics(results)
     try:
         results.to_csv(temporary, index=False, compression="gzip")
         temporary.replace(path)
+        if tracking is not None and capture_stats is not None:
+            tracking.to_csv(track_temp,index=False,compression="gzip")
+            track_temp.replace(track_path)
         with closing(sqlite3.connect(DB_PATH, timeout=15)) as conn, conn:
             conn.execute("""
-                INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO scans (scan_id,file_name,analyzed_time,original_count,removed_count,
+                    total,normal,ddos,prediction_time,created_at,capture_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (scan_id, file_name, analyzed_time, original_count,
                   removed_count, total, normal, ddos, prediction_time,
-                  datetime.now(timezone.utc).isoformat()))
+                  datetime.now(timezone.utc).isoformat(), json.dumps(capture_stats) if capture_stats else None))
     except Exception:
         temporary.unlink(missing_ok=True)
         path.unlink(missing_ok=True)
+        track_temp.unlink(missing_ok=True)
+        track_path.unlink(missing_ok=True)
         raise
     return scan_id
 
@@ -175,7 +195,7 @@ def load_scan(scan_id, features):
     metadata = dict(row)
     results = pd.read_csv(
         result_path(scan_id), compression="gzip",
-        dtype={c: "string" for c in ["Source IP", "Destination IP", "Timestamp", "Protocol"]},
+        dtype={c: "string" for c in ["Source IP", "Destination IP", "Timestamp", "End Timestamp", "Protocol"]},
         float_precision="round_trip",
     )
     required = {"Flow ID", "Prediction", "Confidence (%)", *features}
@@ -184,13 +204,22 @@ def load_scan(scan_id, features):
     total, normal, ddos, _ = statistics(results)
     if (total, normal, ddos) != (metadata["total"], metadata["normal"], metadata["ddos"]):
         raise ValueError("Saved results do not match the scan summary.")
-    return metadata, results
+    capture_stats = json.loads(metadata["capture_json"]) if metadata.get("capture_json") else None
+    tracking = None
+    if capture_stats is not None:
+        tracking = pd.read_csv(tracking_path(scan_id),compression="gzip",
+            dtype={c:"string" for c in ["Source IP","Destination IP","Timestamp","End Timestamp","Protocol"]})
+        if len(tracking) != metadata["original_count"] or int(tracking["Prediction"].isin(["Normal","DDoS"]).sum()) != total:
+            raise ValueError("Saved tracking records do not match scan metadata.")
+    return metadata, results, tracking, capture_stats
 
 def delete_scan(scan_id):
     path = result_path(scan_id)
     with closing(sqlite3.connect(DB_PATH, timeout=15)) as conn, conn:
         conn.execute("DELETE FROM scans WHERE scan_id = ?", (scan_id,))
     path.unlink(missing_ok=True)
+    tracking_path(scan_id).unlink(missing_ok=True)
+
 
 try:
     init_history()
@@ -207,7 +236,7 @@ defaults = {
     "removed_count": 0, "original_count": 0,
     "upload_version": 0, "active_scan_id": None,
     "confirm_clear": False, "confirm_delete": None,
-    "history_error": None,
+    "history_error": None, "tracking": None, "capture_stats": None, "history_saved_requested": False,
 }
 for key, value in defaults.items():
     if key not in st.session_state:
@@ -217,6 +246,7 @@ navigation = [
     ("Dashboard", ":material/dashboard:"),
     ("Traffic Detection", ":material/security:"),
     ("Traffic Analytics", ":material/analytics:"),
+    ("Traffic Tracking", ":material/route:"),
     ("Detection Records", ":material/table_chart:"),
     ("Reports", ":material/download:"),
     ("Scan History", ":material/history:"),
@@ -289,18 +319,25 @@ def require_results():
         st.button("Go to Traffic Detection", on_click=change_page,
                   args=("Traffic Detection",), key=f"go_{page}")
         st.stop()
+    if st.session_state.results.empty:
+        st.warning("No flows were eligible for model classification. You can still investigate observed traffic.")
+        st.button("Go to Traffic Tracking", on_click=change_page,args=("Traffic Tracking",),key=f"track_{page}")
+        st.stop()
     return st.session_state.results
+
 
 def show_summary(results):
     total, normal, ddos, rate = statistics(results)
     for col, label, value in zip(st.columns(4),
         ["Total Network Flows", "Normal Traffic", "Predicted DDoS", "Anomaly Rate"],
-        [f"{total:,}", f"{normal:,}", f"{ddos:,}", f"{rate:.2f}%"]):
+        [f"{total:,}", f"{normal:,}", f"{ddos:,}", f"{rate:.2f}%" if total else "N/A"]):
         col.metric(label, value)
 
 def show_alert(results):
     _, _, ddos, rate = statistics(results)
-    if ddos:
+    if not len(results):
+        st.warning("No flows were eligible for model prediction.")
+    elif ddos:
         st.warning(f"Potential DDoS traffic detected: {ddos:,} flows ({rate:.2f}%). Further investigation is recommended.")
     else:
         st.success("No DDoS traffic was predicted by the current model.")
@@ -329,7 +366,7 @@ def show_charts(results):
 
 def processing_summary(results):
     elapsed = st.session_state.prediction_time
-    if elapsed is None:
+    if elapsed is None or results.empty:
         return
     with st.expander("Processing Summary"):
         c1,c2,c3 = st.columns(3)
@@ -368,27 +405,48 @@ if page == "Dashboard":
     else:
         show_summary(st.session_state.results)
         show_alert(st.session_state.results)
-        show_charts(st.session_state.results)
+        if not st.session_state.results.empty:
+            show_charts(st.session_state.results)
+        if st.session_state.capture_stats:
+            capture=st.session_state.capture_stats
+            st.caption(f"Capture: {capture['packets_total']:,} packets; {capture['flows_extracted']:,} tracked flows; "
+                       f"{st.session_state.removed_count:,} tracking-only flows.")
+            st.warning("PCAP model predictions are experimental. Normal is not proof of safe traffic.")
+            st.button("View Traffic Tracking",on_click=change_page,args=("Traffic Tracking",),key="dashboard_track")
         st.caption("Results describe uploaded network flows; predictions are not confirmed incidents.")
 
 # 2. TRAFFIC DETECTION
 elif page == "Traffic Detection":
     st.header("Traffic Detection")
-    st.caption("Upload network flow CSV records to identify potential DDoS activity.")
-    uploaded = st.file_uploader("Upload Network Traffic Dataset", type=["csv"],
+    st.caption("Upload network flow CSV files or offline PCAP/PCAPNG captures.")
+    st.warning("Only upload captures and datasets you are authorized to analyze. On a public deployment, saved scan history is shared; use a private/local app for sensitive data.")
+    st.caption("PCAP: IPv4 TCP/UDP model inference is experimental; other IP traffic remains available for tracking. 50 MiB, 200,000 packets and 30,000 flows maximum.")
+    uploaded = st.file_uploader("Upload Network Traffic Dataset", type=["csv","pcap","pcapng"],
                                 key=f"traffic_upload_{st.session_state.upload_version}")
     if uploaded is not None:
         data_bytes = uploaded.getvalue()
-        file_id = hashlib.sha256(data_bytes).hexdigest()
+        suffix = Path(uploaded.name).suffix.lower()
+        file_id = hashlib.sha256(uploaded.name.encode()+data_bytes).hexdigest()
         if st.session_state.file_id != file_id:
             for key in ["file_id","file_name","dataset","clean_data","results","prediction_time",
-                        "analyzed_time","removed_count","original_count","active_scan_id","history_error"]:
+                        "analyzed_time","removed_count","original_count","active_scan_id","history_error","tracking","capture_stats","history_saved_requested"]:
                 st.session_state[key] = defaults[key]
             update_header()
             try:
                 with st.spinner("Validating dataset..."):
-                    df = pd.read_csv(io.BytesIO(data_bytes))
+                    capture_stats = None
+                    if suffix in (".pcap",".pcapng"):
+                        if list(selected_features) != PCAP_FEATURES:
+                            raise ValueError("PCAP extractor does not match the trained feature list.")
+                        df, capture_stats = extract_pcap(data_bytes)
+                    elif suffix == ".csv":
+                        df = pd.read_csv(io.BytesIO(data_bytes))
+                    else:
+                        raise ValueError("Unsupported file format.")
                     df.columns = df.columns.str.strip()
+                    aliases = {"Src IP":"Source IP","Dst IP":"Destination IP",
+                               "Src Port":"Source Port","Dst Port":"Destination Port"}
+                    df = df.rename(columns={a:b for a,b in aliases.items() if a in df.columns and b not in df.columns})
                     if df.columns.duplicated().any():
                         raise ValueError("Duplicate column names after header cleanup.")
                     missing = [f for f in selected_features if f not in df.columns]
@@ -396,10 +454,10 @@ elif page == "Traffic Detection":
                         raise ValueError("Missing required features: " + ", ".join(missing))
                     clean = df[selected_features].apply(pd.to_numeric, errors="coerce")
                     clean = clean.replace([np.inf,-np.inf],np.nan).dropna().copy()
-                    if clean.empty:
+                    if clean.empty and capture_stats is None:
                         raise ValueError("No valid network flows available.")
                     st.session_state.update(
-                        file_id=file_id, file_name=uploaded.name, dataset=df,
+                        file_id=file_id, file_name=uploaded.name, dataset=df, capture_stats=capture_stats,
                         clean_data=clean, original_count=len(df), removed_count=len(df)-len(clean)
                     )
                     update_header()
@@ -414,15 +472,29 @@ elif page == "Traffic Detection":
         c1,c2,c3 = st.columns(3)
         c1.metric("Original Flows", f"{len(df):,}")
         c2.metric("Valid Flows", f"{len(clean):,}")
-        c3.metric("Removed Invalid Flows", f"{st.session_state.removed_count:,}")
+        c3.metric("Tracking-only Flows" if st.session_state.capture_stats else "Removed Invalid Flows", f"{st.session_state.removed_count:,}")
+        if st.session_state.capture_stats:
+            cap = st.session_state.capture_stats
+            c1,c2,c3=st.columns(3)
+            c1.metric("Captured Packets",f"{cap['packets_total']:,}")
+            c2.metric("Tracked IP Packets",f"{cap['packets_tracked']:,}")
+            c3.metric("Skipped Packets",f"{cap['packets_skipped']:,}")
+            st.warning("PCAP extraction approximates legacy CICFlowMeter. Predictions may differ from the training CSV; independently validate them. Tracking-only flows are excluded from classification, not labeled Normal.")
+            if clean.empty:
+                st.info("No flows qualify for classification. Start detection to save tracking-only results.")
+            st.download_button("Download Extracted Flow CSV",data=export_csv(df),file_name="Extracted_Network_Flows.csv",mime="text/csv")
         with st.expander("Dataset Preview"):
             st.dataframe(df.head(10), hide_index=True, use_container_width=True)
         with st.expander("Selected Network Features"):
             st.dataframe(pd.DataFrame({"Network Feature": selected_features}), hide_index=True, use_container_width=True)
         with st.expander("Preprocessed Data Preview"):
             st.dataframe(clean.head(10), hide_index=True, use_container_width=True)
+        contains_endpoints = st.session_state.capture_stats is not None or any(c in df for c in ["Source IP","Destination IP","Timestamp"])
+        save_requested = st.checkbox("Save this scan to server history",value=not contains_endpoints,
+            key=f"save_history_{st.session_state.file_id}",disabled=not history_available,
+            help="Server history is shared among app visitors. Leave unchecked for sensitive network metadata.")
         if st.button("Start Traffic Detection", icon=":material/play_arrow:", type="primary"):
-            for key in ["results","prediction_time","analyzed_time","active_scan_id","history_error"]:
+            for key in ["results","prediction_time","analyzed_time","active_scan_id","history_error","tracking"]:
                 st.session_state[key] = defaults[key]
             update_header()
             failed = False
@@ -433,33 +505,36 @@ elif page == "Traffic Detection":
                     progress.progress(15)
                     st.write("Analyzing network traffic...")
                     start = time.perf_counter()
-                    predictions = model.predict(clean)
-                    elapsed = time.perf_counter() - start
+                    predictions = model.predict(clean) if not clean.empty else np.array([],dtype=int)
+                    elapsed = time.perf_counter() - start if not clean.empty else 0.0
                     progress.progress(50)
                     st.write("Calculating prediction confidence...")
-                    probabilities = model.predict_proba(clean)
+                    probabilities = model.predict_proba(clean) if not clean.empty else np.empty((0,2))
                     progress.progress(75)
                     st.write("Preparing results...")
                     results = clean.copy()
                     results.insert(0, "Flow ID", clean.index+1)
                     results["Prediction"] = np.where(predictions == 0,"Normal","DDoS")
                     results["Confidence (%)"] = (np.max(probabilities, axis=1)*100).round(2)
-                    for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp"]:
+                    for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp","End Timestamp","Packet Count","Payload Bytes","Wire Bytes","SYN Packets","SYN-ACK Packets","RST Packets","Extraction Note"]:
                         if column in df.columns and column not in results.columns:
                             results[column] = df.loc[clean.index,column]
                     timestamp = datetime.now(MYT).strftime("%d %b %Y, %I:%M:%S %p MYT")
-                    st.session_state.update(results=results, prediction_time=elapsed, analyzed_time=timestamp)
+                    tracking = build_tracking(df,results) if st.session_state.capture_stats is not None else None
+                    st.session_state.update(results=results, tracking=tracking, prediction_time=elapsed, analyzed_time=timestamp)
                     progress.progress(90)
-                    if history_available:
+                    st.session_state.history_saved_requested = save_requested
+                    if history_available and save_requested:
                         st.write("Saving scan history...")
                         try:
                             st.session_state.active_scan_id = save_scan(
                                 st.session_state.file_name,timestamp,len(df),
-                                st.session_state.removed_count,results,elapsed
+                                st.session_state.removed_count,results,elapsed,
+                                st.session_state.tracking,st.session_state.capture_stats
                             )
                         except Exception as exc:
                             st.session_state.history_error = str(exc)
-                    else:
+                    elif save_requested:
                         st.session_state.history_error = "Local scan history storage is unavailable."
                     progress.progress(100)
                     update_header()
@@ -472,12 +547,17 @@ elif page == "Traffic Detection":
             if failed:
                 st.stop()
     elif st.session_state.results is not None:
-        st.info("You are viewing a saved scan. Upload a new CSV to run another detection.")
+        st.info("You are viewing a saved scan. Upload a new CSV, PCAP or PCAPNG to run another detection.")
     if st.session_state.results is not None:
         results = st.session_state.results
-        st.success(f"Traffic detection completed. {len(results):,} network flows analyzed.")
+        st.success(f"Processing completed. {len(results):,} flows classified.")
+        if st.session_state.capture_stats:
+            st.caption(f"{st.session_state.removed_count:,} additional flows are available for tracking without a model verdict.")
+            st.button("View Traffic Tracking",icon=":material/route:",type="primary",on_click=change_page,args=("Traffic Tracking",))
         if st.session_state.active_scan_id:
             st.caption("Saved to Scan History.")
+        elif not st.session_state.history_saved_requested:
+            st.caption("Not saved to shared history; results remain available in this session. Download reports before closing.")
         if st.session_state.history_error:
             st.warning("Results are available, but history saving failed: " + st.session_state.history_error)
             if history_available and st.button("Retry saving scan history"):
@@ -485,7 +565,8 @@ elif page == "Traffic Detection":
                     st.session_state.active_scan_id = save_scan(
                         st.session_state.file_name,st.session_state.analyzed_time,
                         st.session_state.original_count,st.session_state.removed_count,
-                        results,st.session_state.prediction_time
+                        results,st.session_state.prediction_time,
+                        st.session_state.tracking,st.session_state.capture_stats
                     )
                     st.session_state.history_error = None
                     st.rerun()
@@ -567,7 +648,19 @@ elif page == "Traffic Analytics":
             st.plotly_chart(fig,use_container_width=True)
             st.caption("Pearson correlation describes linear relationships, not causation.")
 
-# 4. DETECTION RECORDS
+# 4. TRAFFIC TRACKING
+elif page == "Traffic Tracking":
+    if st.session_state.results is None:
+        st.header("Traffic Tracking")
+        st.info("Run detection on a capture or CSV, or restore a saved scan.")
+        st.button("Go to Traffic Detection",on_click=change_page,args=("Traffic Detection",))
+        st.stop()
+    tracking = st.session_state.tracking
+    if tracking is None:
+        tracking = st.session_state.results
+    render_tracking(tracking,st.session_state.capture_stats,export_csv)
+
+# 5. DETECTION RECORDS
 elif page == "Detection Records":
     st.header("Detection Records")
     results = require_results()
@@ -612,11 +705,17 @@ elif page == "Detection Records":
 # 5. REPORTS
 elif page == "Reports":
     st.header("Reports")
-    results = require_results()
+    results = st.session_state.results
+    if results is None:
+        require_results()
     total,normal,ddos,rate = statistics(results)
     elapsed = st.session_state.prediction_time or 0
     summary = pd.DataFrame({"Metric":["Dataset","Analyzed Time","Total Analyzed Flows","Normal Flows","Predicted DDoS Flows","Anomaly Rate (%)","Removed Invalid Flows","Prediction Time (s)","Prediction Throughput (flows/s)","Average Time per Flow (ms)"],
-                            "Value":[str(st.session_state.file_name),str(st.session_state.analyzed_time),str(total),str(normal),str(ddos),f"{rate:.4f}",str(st.session_state.removed_count),f"{elapsed:.6f}",f"{total/elapsed:.2f}" if elapsed else "N/A",f"{elapsed/total*1000:.6f}"]})
+                            "Value":[str(st.session_state.file_name),str(st.session_state.analyzed_time),str(total),str(normal),str(ddos),f"{rate:.4f}" if total else "N/A",str(st.session_state.removed_count),f"{elapsed:.6f}",f"{total/elapsed:.2f}" if elapsed else "N/A",f"{elapsed/total*1000:.6f}" if total else "N/A"]})
+    capture=st.session_state.capture_stats
+    if capture:
+        summary=pd.concat([summary,pd.DataFrame({"Metric":["Capture Packets","Tracked IP Packets","Skipped Packets","Tracking-only Flows","Capture Start (MYT)","Capture End (MYT)","Truncated Packets","Out-of-order Packets"],
+            "Value":[str(capture["packets_total"]),str(capture["packets_tracked"]),str(capture["packets_skipped"]),str(st.session_state.removed_count),capture["capture_start"],capture["capture_end"],str(capture["truncated_packets"]),str(capture["out_of_order_packets"])]})],ignore_index=True)
     st.subheader("Detection Report Summary")
     st.dataframe(summary,hide_index=True,use_container_width=True)
     stats = results.groupby("Prediction")[selected_features].agg(["mean","median","std","min","max"])
@@ -627,6 +726,12 @@ elif page == "Reports":
         ("Detection Summary",summary,"Network_Detection_Summary.csv"),
         ("Traffic Descriptive Statistics",stats.reset_index(),"Network_Traffic_Statistics.csv"),
     ]
+    tracking = st.session_state.tracking if st.session_state.tracking is not None else results
+    if st.session_state.tracking is not None:
+        reports.append(("All Traffic Tracking Records",tracking,"Traffic_Tracking_Records.csv"))
+    for column in ["Source IP","Destination IP"]:
+        if column in tracking:
+            reports.append((f"{column} Tracking Summary",endpoint_table(tracking,column),f"{column.replace(' ','_')}_Summary.csv"))
     if "Destination Port" in results:
         reports.append(("Destination Port Report",port_table_for(results),"Destination_Port_Report.csv"))
     for title,data,filename in reports:
@@ -637,8 +742,10 @@ elif page == "Reports":
     with st.expander("Monitoring Recommendations"):
         if ddos:
             st.markdown("- Review predicted abnormal flows.\n- Correlate results with firewall and IDS logs.\n- Confirm suspicious activity before mitigation.")
+        elif not total:
+            st.write("No model verdict is available. Inspect Traffic Tracking and obtain a compatible capture.")
         else:
-            st.write("Continue routine monitoring.")
+            st.write("Continue monitoring and review unusual endpoint patterns. A Normal prediction is not proof of safety.")
     st.caption("Reports describe offline model predictions, not confirmed attack events.")
 
 # 6. SCAN HISTORY
@@ -657,7 +764,7 @@ elif page == "Scan History":
     c1.metric("Total Scans",f"{len(history):,}")
     c2.metric("Scans with Predicted Anomalies",f"{int(history['ddos'].gt(0).sum()):,}")
     if history.empty:
-        st.info("No saved scans yet. Completed detections are saved automatically.")
+        st.info("No saved scans yet. Select the save-to-history checkbox during detection to retain a scan.")
         st.stop()
 
     c1,c2 = st.columns(2)
@@ -677,12 +784,13 @@ elif page == "Scan History":
         st.stop()
 
     view = filtered.assign(
+        **{"Input Type":filtered["file_name"].map(lambda n:Path(n).suffix.upper().lstrip(".") or "CSV"),"Unclassified Flows":filtered["removed_count"]},
         **{"Scan ID": filtered["scan_id"].str[:12].str.upper(),
-           "Anomaly Rate (%)": (100*filtered["ddos"]/filtered["total"]).round(2)}
+           "Anomaly Rate (%)": (100*filtered["ddos"]/filtered["total"].replace(0,np.nan)).round(2)}
     )
     view = view.rename(columns={"file_name":"Dataset","analyzed_time":"Analyzed Time",
                                "total":"Analyzed Flows","normal":"Normal","ddos":"Predicted DDoS"})
-    st.dataframe(view[["Scan ID","Dataset","Analyzed Time","Analyzed Flows","Normal","Predicted DDoS","Anomaly Rate (%)"]],
+    st.dataframe(view[["Scan ID","Dataset","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted DDoS","Anomaly Rate (%)"]],
                  hide_index=True,use_container_width=True)
     choices = filtered.set_index("scan_id").to_dict("index")
     selected = st.selectbox("Select a scan",list(choices),
@@ -695,10 +803,10 @@ elif page == "Scan History":
     col1,col2 = st.columns(2)
     if col1.button("View Scan",type="primary",icon=":material/folder_open:",use_container_width=True):
         try:
-            metadata, restored = load_scan(selected,selected_features)
+            metadata, restored, tracking, capture_stats = load_scan(selected,selected_features)
             reset_current("Dashboard")
             st.session_state.update(
-                results=restored, file_name=metadata["file_name"],
+                results=restored, file_name=metadata["file_name"], tracking=tracking, capture_stats=capture_stats,
                 analyzed_time=metadata["analyzed_time"], prediction_time=metadata["prediction_time"],
                 original_count=metadata["original_count"],removed_count=metadata["removed_count"],
                 active_scan_id=selected
@@ -725,4 +833,4 @@ elif page == "Scan History":
             st.session_state.confirm_delete = None
             st.rerun()
 
-    st.caption("History is stored locally. Treat saved flow records as sensitive network data. Clearing current results does not erase saved scans.")
+    st.caption("History is stored on the server. Streamlit Cloud storage may reset and is shared by app visitors. Do not upload sensitive captures to a public app; use a private or local deployment. Clearing current results does not erase saved scans.")
