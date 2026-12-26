@@ -6,7 +6,7 @@ import streamlit as st
 
 from pcap_processor import TRACK_COLUMNS
 
-COLORS = {"Normal": "#16a34a", "Attack": "#dc2626", "Not classified": "#94a3b8"}
+COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
 CATEGORIES = list(COLORS)
 
 
@@ -43,9 +43,9 @@ def endpoint_table(data, address):
 
 
 def render_tracking(data, capture_stats, export_csv):
-    st.header("Traffic Tracking")
+    st.subheader("Observed traffic")
     st.caption("Investigate observed endpoints, flow timing, protocols and source-to-destination communication.")
-    st.info("Source/destination follow the observed first packet of each flow. They do not establish attacker or victim identity.")
+    st.caption("Source and destination follow the first observed packet of each flow, not confirmed attacker or victim identity.")
     if capture_stats:
         c1,c2,c3,c4=st.columns(4)
         for c,label,key in zip([c1,c2,c3,c4],
