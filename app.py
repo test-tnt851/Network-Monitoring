@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import html
 import io
@@ -28,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -40,8 +41,10 @@ st.markdown("""
 [data-testid="stSidebar"] {border-right:1px solid color-mix(in srgb,currentColor 12%,transparent); min-width:245px;}
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.38rem;}
 [data-testid="stSidebar"] [data-testid="stSidebarContent"] {padding-top:1rem;}
-.st-key-tl_brand {background:#fff; border-radius:11px; padding:11px 9px; margin:0 0 .8rem; box-shadow:0 1px 4px rgba(16,36,58,.10)}
-.st-key-tl_brand img {width:100%;height:auto;display:block}
+.tl-logo-frame {display:flex;align-items:center;justify-content:center;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow:hidden;background:#fff;border:1px solid rgba(16,36,58,.08);border-radius:13px;padding:15px 18px;margin:0 0 .8rem;box-shadow:0 1px 4px rgba(16,36,58,.10);}
+.tl-logo-frame img {display:block;width:100% !important;max-width:100% !important;min-width:0;height:auto !important;object-fit:contain;box-sizing:border-box;flex:0 1 auto;margin:0;}
+.tl-justified {text-align:justify;text-justify:inter-word;line-height:1.65;margin:0 0 .75rem;}
+.st-key-tl_summary {margin-bottom:1.05rem;}
 [data-testid="stSidebar"] button {min-height:41px; border-radius:7px; justify-content:flex-start; text-align:left; font-weight:550; transition:background .16s ease,border-color .16s ease;}
 [data-testid="stSidebar"] button[kind="secondary"] {border-color:transparent;background:transparent;}
 [data-testid="stSidebar"] button[kind="secondary"]:hover {background:color-mix(in srgb,#2563EB 11%,transparent);border-color:transparent;color:#2563EB;}
@@ -60,19 +63,11 @@ button:focus-visible {outline:3px solid #60a5fa;outline-offset:2px;}
 h1 {font-size:clamp(1.65rem,2.2vw,2.15rem)!important;letter-spacing:-.035em;font-weight:690!important;padding-top:0!important;}
 h2 {font-size:1.25rem!important;letter-spacing:-.015em;font-weight:650!important;}
 h3 {font-size:1.02rem!important;letter-spacing:-.01em;}
-.tl-topline {display:flex;justify-content:space-between;align-items:center;gap:.65rem;flex-wrap:wrap;margin-bottom:.05rem;}
-.tl-kicker {font-size:.78rem;font-weight:650;color:#708399;letter-spacing:.025em;}
-.tl-badge {display:inline-flex;align-items:center;gap:6px;font-size:.75rem;line-height:1.3;border-radius:100px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);padding:.28rem .64rem;font-weight:600;}
-.tl-badge-dot {height:7px;width:7px;display:inline-block;border-radius:50%;background:#159956;}
-.tl-metric {position:relative;border:1px solid color-mix(in srgb,currentColor 13%,transparent);border-radius:12px;min-height:106px;padding:14px 15px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.035);}
+.tl-metric {position:relative;border:1px solid color-mix(in srgb,currentColor 13%,transparent);border-radius:12px;min-height:106px;padding:14px 15px;margin-bottom:.75rem;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.035);}
 .tl-metric:before {content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent);}
 .tl-metric-label {font-size:.84rem;opacity:.78;font-weight:540;}
 .tl-metric-value {font-variant-numeric:tabular-nums;font-size:clamp(1.35rem,2.4vw,2rem);font-weight:680;letter-spacing:-.045em;line-height:1.4;color:var(--accent);}
 .tl-metric-note {font-size:.72rem;opacity:.7;line-height:1.4;}
-.tl-step {font-size:.8rem;font-weight:600;padding:.58rem .6rem;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);text-align:center;}
-.tl-step-active {color:#2563EB;background:rgba(37,99,235,.09);border-color:rgba(37,99,235,.28);}
-.tl-step-done {color:#159956;background:rgba(21,153,86,.08);border-color:rgba(21,153,86,.21);}
-.tl-footnote {font-size:.76rem;opacity:.73;}
 @keyframes tl-reveal {from{opacity:.75;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 @media (prefers-reduced-motion:no-preference) {
   .tl-metric,[data-testid="stPlotlyChart"] {animation:tl-reveal .2s ease-out;}
@@ -81,14 +76,24 @@ h3 {font-size:1.02rem!important;letter-spacing:-.01em;}
 </style>
 """, unsafe_allow_html=True)
 
+@st.cache_data(show_spinner=False)
+def logo_bytes_as_text(path):
+    return base64.b64encode(Path(path).read_bytes()).decode("ascii")
+
 def render_brand():
     if LOGO_PATH.is_file():
-        # Load a local static asset rather than transmitting an inline base64 image on every rerun.
-        with st.container(key="tl_brand"):
-            st.image(str(LOGO_PATH), use_container_width=True)
+        encoded = logo_bytes_as_text(str(LOGO_PATH))
+        st.markdown(
+            f'<div class="tl-logo-frame"><img src="data:image/png;base64,{encoded}" '
+            'alt="ThreatLens — Intelligent Network Traffic Analyser"></div>',
+            unsafe_allow_html=True,
+        )
     else:
         st.markdown("## ThreatLens")
         st.caption("Intelligent Network Traffic Analyser")
+
+def justified_paragraph(text):
+    st.markdown(f'<p class="tl-justified">{html.escape(text)}</p>',unsafe_allow_html=True)
 
 # Load only the trusted model files created in your own Colab notebook.
 @st.cache_resource
@@ -263,8 +268,6 @@ if st.session_state.page not in ["New Scan", *[name for name, _ in navigation]]:
     st.session_state.page = "Overview"
 
 def reset_current(page_name="Overview"):
-    if st.session_state.file_id:
-        st.session_state.pop(f"save_history_{st.session_state.file_id}",None)
     version = st.session_state.upload_version + 1
     for key, value in defaults.items():
         st.session_state[key] = value
@@ -289,17 +292,13 @@ with st.sidebar:
     render_brand()
     st.button("New Scan", icon=":material/add_circle:", key="nav_New Scan",
               type="primary", use_container_width=True, on_click=change_page, args=("New Scan",))
-    st.caption("WORKSPACE")
     with st.container(key="tl_navigation"):
         for name, icon in navigation:
             st.button(name, icon=icon, key=f"nav_{name}",
                       type="primary" if st.session_state.page == name else "secondary",
                       use_container_width=True, on_click=change_page, args=(name,))
-    st.divider()
-    st.markdown('<div class="tl-topline"><span class="tl-badge"><span class="tl-badge-dot"></span> Model ready</span></div>', unsafe_allow_html=True)
-    st.caption(f"Random Forest · {len(selected_features)} features")
-    st.caption("Provisional model · offline analysis")
     if st.session_state.file_name is not None:
+        st.divider()
         if st.button("Clear current scan", icon=":material/delete_outline:", use_container_width=True):
             st.session_state.confirm_clear = True
     if st.session_state.confirm_clear:
@@ -313,26 +312,7 @@ with st.sidebar:
             st.rerun()
 
 page = st.session_state.page
-# Streamlit removes state for widgets that disappear when a page changes. Keep
-# the current capture's explicit history choice until the file is replaced.
-if page != "New Scan" and st.session_state.file_id:
-    history_choice_key = f"save_history_{st.session_state.file_id}"
-    if history_choice_key in st.session_state:
-        st.session_state[history_choice_key] = st.session_state[history_choice_key]
-st.markdown('<div class="tl-topline"><span class="tl-kicker">ThreatLens / ' + html.escape(page) + '</span>'
-            '<span class="tl-badge">Offline analysis</span></div>', unsafe_allow_html=True)
 st.title(page)
-if page not in ("Settings", "Scan History"):
-    c1, c2 = st.columns([3, 2])
-    dataset_label, time_label = c1.empty(), c2.empty()
-    def update_header():
-        # Native text widgets safely display user-supplied filenames.
-        dataset_label.caption(":material/database: " + (st.session_state.file_name or "No capture loaded"))
-        time_label.caption(":material/schedule: " + (st.session_state.analyzed_time or "No analysis yet"))
-    update_header()
-else:
-    def update_header():
-        pass
 if st.session_state.scan_notice:
     st.toast(st.session_state.scan_notice, icon=":material/check_circle:")
     st.session_state.scan_notice = None
@@ -449,7 +429,6 @@ def show_endpoints(results):
             else:
                 st.dataframe(top,hide_index=True,use_container_width=True,
                     column_config={"Predicted attack flows":st.column_config.ProgressColumn("Predicted attack flows",min_value=0,max_value=int(top["Predicted attack flows"].max()),format="%d")})
-    st.caption("Addresses follow the first observed packet of each flow; they do not independently identify an attacker or victim.")
 
 def show_capture_details():
     cap = st.session_state.capture_stats
@@ -458,30 +437,27 @@ def show_capture_details():
         for col,label,value in zip(cols,["Captured packets","Observed flows","Tracking-only flows","Skipped packets"],
                                   [cap["packets_total"],cap["flows_extracted"],st.session_state.removed_count,cap["packets_skipped"]]):
             col.metric(label,f"{value:,}")
-        st.caption("Tracking-only flows have no model verdict; they are not assumed Normal.")
         if cap.get("used_for_training"):
             st.warning("This exact capture was used in training; results are a demonstration, not independent test performance.")
     else:
         st.caption(f"{st.session_state.removed_count:,} invalid or unsupported CSV rows excluded from inference.")
 
-def show_privacy_status():
-    if st.session_state.history_error:
-        st.warning("Analysis completed, but saving to history failed: "+st.session_state.history_error)
-        if history_available and st.button("Retry saving to history",key="retry_history_overview"):
-            try:
-                st.session_state.active_scan_id = save_scan(
-                    st.session_state.file_name,st.session_state.analyzed_time,
-                    st.session_state.original_count,st.session_state.removed_count,
-                    st.session_state.results,st.session_state.prediction_time,
-                    st.session_state.tracking,st.session_state.capture_stats)
-                st.session_state.history_error = None
-                st.rerun()
-            except Exception as exc:
-                st.error(f"Unable to save: {exc}")
-    elif st.session_state.active_scan_id:
-        st.caption("Saved to shared server history.")
-    else:
-        st.caption("Session-only results. Download reports before closing this session.")
+def save_current_scan():
+    """Only an explicit click in Scan History writes a completed scan."""
+    if not history_available or st.session_state.results is None or st.session_state.active_scan_id:
+        return
+    st.session_state.history_saved_requested = True
+    try:
+        st.session_state.active_scan_id = save_scan(
+            st.session_state.file_name, st.session_state.analyzed_time,
+            st.session_state.original_count, st.session_state.removed_count,
+            st.session_state.results, st.session_state.prediction_time,
+            st.session_state.tracking, st.session_state.capture_stats
+        )
+        st.session_state.history_error = None
+        st.session_state.scan_notice = "Current scan saved"
+    except Exception as exc:
+        st.session_state.history_error = str(exc)
 
 def processing_summary(results):
     elapsed = st.session_state.prediction_time
@@ -578,7 +554,8 @@ with page_content.container():
                 metric_card(col,*args)
         else:
             results = st.session_state.results
-            show_summary(results)
+            with st.container(key="tl_summary"):
+                show_summary(results)
             show_alert(results)
             c1,c2,c3 = st.columns([1.2,1.2,1])
             c1.button("Investigate attack flows",type="primary",icon=":material/troubleshoot:",on_click=investigate,args=("Attack",),use_container_width=True,disabled=not results["Prediction"].eq("Attack").any())
@@ -588,22 +565,9 @@ with page_content.container():
             show_capture_details()
             show_endpoints(results)
             processing_summary(results)
-            show_privacy_status()
-        st.info("Provisional Random Forest model: trained on two capture sessions; independent validation is required. Attack predictions are not confirmed DoS/DDoS incidents.",icon=":material/info:")
-        st.button("View model details",key="model_details_overview",on_click=change_page,args=("Settings",))
 
     # 2. NEW SCAN
     elif page == "New Scan":
-        step_slots = [col.empty() for col in st.columns(3)]
-        def update_steps():
-            step = 4 if st.session_state.results is not None else 2 if st.session_state.dataset is not None else 1
-            for i,(slot,label) in enumerate(zip(step_slots,["Upload capture","Validate flows","Run detection"]),1):
-                state = "tl-step-done" if i<step else "tl-step-active" if i==step else ""
-                slot.markdown(f'<div class="tl-step {state}">{i}. {label}</div>',unsafe_allow_html=True)
-        update_steps()
-        st.caption("Upload a compatible flow CSV or offline PCAP/PCAPNG capture. Limit: 50 MiB per file; PCAP/PCAPNG up to 200,000 packets and 30,000 flows.")
-        st.caption("Only analyse traffic you are authorised to inspect. Use a private/local app for sensitive captures; opt-in saved history is shared among app visitors.")
-        st.caption("Provisional detection model · predictions are not confirmed incidents; independent validation is required.")
         uploaded = st.file_uploader("Upload Network Traffic Dataset", type=["csv","pcap","pcapng"],
                                     key=f"traffic_upload_{st.session_state.upload_version}")
         if uploaded is not None:
@@ -611,13 +575,9 @@ with page_content.container():
             suffix = Path(uploaded.name).suffix.lower()
             file_id = hashlib.sha256(uploaded.name.encode()+data_bytes).hexdigest()
             if st.session_state.file_id != file_id:
-                if st.session_state.file_id:
-                    st.session_state.pop(f"save_history_{st.session_state.file_id}",None)
-                st.session_state.pop(f"save_history_{file_id}",None)
                 for key in ["file_id","file_name","dataset","clean_data","results","prediction_time",
                             "analyzed_time","removed_count","original_count","active_scan_id","history_error","tracking","capture_stats","history_saved_requested"]:
                     st.session_state[key] = defaults[key]
-                update_header()
                 for filter_key in ["record_class","record_flow_id","record_port","record_Source IP","record_Destination IP","record_columns","tracking_status"]:
                     st.session_state.pop(filter_key,None)
                 try:
@@ -652,8 +612,6 @@ with page_content.container():
                             file_id=file_id, file_name=uploaded.name, dataset=df, capture_stats=capture_stats,
                             clean_data=clean, original_count=len(df), removed_count=len(df)-len(clean)
                         )
-                        update_header()
-                        update_steps()
                 except Exception as exc:
                     st.error(f"Dataset validation failed: {exc}")
                     st.stop()
@@ -686,16 +644,10 @@ with page_content.container():
                 st.dataframe(pd.DataFrame({"Network Feature": selected_features}), hide_index=True, use_container_width=True)
             with st.expander("Preprocessed Data Preview"):
                 st.dataframe(clean.head(10), hide_index=True, use_container_width=True)
-            save_requested = st.checkbox("Save this scan to server history",value=False,
-                key=f"save_history_{st.session_state.file_id}",disabled=not history_available,
-                help="Server history is shared among app visitors. Leave unchecked for sensitive network metadata.")
             if st.button("Analyse traffic", icon=":material/play_arrow:", type="primary", use_container_width=True, key="run_detection"):
                 for key in ["results","prediction_time","analyzed_time","active_scan_id","history_error","tracking"]:
                     st.session_state[key] = defaults[key]
-                update_header()
                 failed = False
-                step_slots[1].markdown('<div class="tl-step tl-step-done">2. Validate flows</div>',unsafe_allow_html=True)
-                step_slots[2].markdown('<div class="tl-step tl-step-active">3. Run detection</div>',unsafe_allow_html=True)
                 with st.status("Traffic detection in progress...", expanded=True) as status:
                     progress = st.progress(0)
                     try:
@@ -721,21 +673,8 @@ with page_content.container():
                         tracking = build_tracking(df,results) if st.session_state.capture_stats is not None else None
                         st.session_state.update(results=results, tracking=tracking, prediction_time=elapsed, analyzed_time=timestamp)
                         progress.progress(90)
-                        st.session_state.history_saved_requested = save_requested
-                        if history_available and save_requested:
-                            st.write("Saving scan history...")
-                            try:
-                                st.session_state.active_scan_id = save_scan(
-                                    st.session_state.file_name,timestamp,len(df),
-                                    st.session_state.removed_count,results,elapsed,
-                                    st.session_state.tracking,st.session_state.capture_stats
-                                )
-                            except Exception as exc:
-                                st.session_state.history_error = str(exc)
-                        elif save_requested:
-                            st.session_state.history_error = "Local scan history storage is unavailable."
+                        st.session_state.history_saved_requested = False
                         progress.progress(100)
-                        update_header()
                         status.update(label="Traffic detection completed!", state="complete", expanded=False)
                     except Exception as exc:
                         failed = True
@@ -755,24 +694,6 @@ with page_content.container():
             if st.session_state.capture_stats:
                 st.caption(f"{st.session_state.removed_count:,} additional flows are available for tracking without a model verdict.")
                 st.button("View Traffic Tracking",icon=":material/route:",type="primary",on_click=investigate,args=("All Traffic","Traffic tracking"))
-            if st.session_state.active_scan_id:
-                st.caption("Saved to Scan History.")
-            elif not st.session_state.history_saved_requested:
-                st.caption("Not saved to shared history; results remain available in this session. Download reports before closing.")
-            if st.session_state.history_error:
-                st.warning("Results are available, but history saving failed: " + st.session_state.history_error)
-                if history_available and st.button("Retry saving scan history"):
-                    try:
-                        st.session_state.active_scan_id = save_scan(
-                            st.session_state.file_name,st.session_state.analyzed_time,
-                            st.session_state.original_count,st.session_state.removed_count,
-                            results,st.session_state.prediction_time,
-                            st.session_state.tracking,st.session_state.capture_stats
-                        )
-                        st.session_state.history_error = None
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Unable to save history: {exc}")
             st.button("View Analytics", icon=":material/arrow_forward:", type="primary",
                       on_click=change_page, args=("Analytics",))
             processing_summary(results)
@@ -784,7 +705,6 @@ with page_content.container():
 
     # 3. TRAFFIC ANALYTICS
     elif page == "Analytics":
-        st.caption("Explore feature distributions, port activity and model confidence.")
         results = require_results()
         tab1,tab2,tab3,tab4,tab5 = st.tabs(["Flow features","Destination ports","Confidence","Correlation","Feature importance"])
         sample = results.sample(n=min(20000,len(results)), random_state=42)
@@ -864,7 +784,6 @@ with page_content.container():
     # 4. TRAFFIC INVESTIGATION
     elif page == "Traffic Investigation":
         require_results(allow_empty=True)
-        st.caption("Filter classified flows or examine all observed PCAP traffic, including unclassified flows.")
         mode = st.radio("Investigation view", ["Flow records","Traffic tracking"],horizontal=True,
                         key="investigation_mode",label_visibility="collapsed")
         if mode == "Flow records":
@@ -874,7 +793,6 @@ with page_content.container():
 
     # 5. REPORTS
     elif page == "Reports":
-        st.caption("Download findings, full flow records and descriptive statistics.")
         results = st.session_state.results
         if results is None:
             require_results()
@@ -886,7 +804,6 @@ with page_content.container():
         if capture:
             summary=pd.concat([summary,pd.DataFrame({"Metric":["Capture Packets","Tracked IP Packets","Skipped Packets","Tracking-only Flows","Capture Start (MYT)","Capture End (MYT)","Truncated Packets","Out-of-order Packets"],
                 "Value":[str(capture["packets_total"]),str(capture["packets_tracked"]),str(capture["packets_skipped"]),str(st.session_state.removed_count),capture["capture_start"],capture["capture_end"],str(capture["truncated_packets"]),str(capture["out_of_order_packets"])]})],ignore_index=True)
-        summary = pd.concat([summary, pd.DataFrame({"Metric":["Model","Model status","Scope"],"Value":["Random Forest · 18 features","Provisional; no independent validation","Attack predictions are not confirmed DoS/DDoS incidents"]})],ignore_index=True)
         st.subheader("Scan summary")
         st.dataframe(summary,hide_index=True,use_container_width=True)
         stats = results.groupby("Prediction")[selected_features].agg(["mean","median","std","min","max"])
@@ -923,10 +840,14 @@ with page_content.container():
 
     # 6. SCAN HISTORY
     elif page == "Scan History":
-        st.caption("Saved server-side scan records. Only scans explicitly saved by a visitor appear here.")
-        st.warning("Server history is shared among visitors and can be reset by the hosting platform. Use a private deployment for sensitive data.")
         if not history_available:
             st.stop()
+        if st.session_state.results is not None and not st.session_state.active_scan_id:
+            st.button("Save current scan to shared history", type="primary", icon=":material/save:",
+                      key="save_current_scan", on_click=save_current_scan,
+                      help="This saves results and endpoint metadata on the shared server. Other app visitors may access it; do not save sensitive data.")
+        if st.session_state.history_error:
+            st.error(f"Unable to save scan: {st.session_state.history_error}")
         try:
             history = list_scans()
         except Exception as exc:
@@ -937,7 +858,7 @@ with page_content.container():
         c1.metric("Total Scans",f"{len(history):,}")
         c2.metric("Scans with Predicted Anomalies",f"{int(history['ddos'].gt(0).sum()):,}")
         if history.empty:
-            st.info("No saved scans yet. Select the save-to-history checkbox during detection to retain a scan.")
+            st.info("No saved scans yet. Complete a scan, then use Save current scan to shared history here.")
             st.stop()
 
         c1,c2 = st.columns(2)
@@ -1010,24 +931,20 @@ with page_content.container():
 
     # 7. SETTINGS
     elif page == "Settings":
-        st.caption("Model information, analysis scope and interface preferences.")
         with st.container(border=True):
             st.subheader("Detection model")
             for col,label,value in zip(st.columns(3),["Algorithm","Input features","Trees"],
                                       ["Random Forest",str(len(selected_features)),str(model.n_estimators)]):
                 col.metric(label,value)
-            st.warning("Provisional model · trained on the supplied normal and attack capture sessions using weak capture-level labels. No independent performance evaluation has been completed. The original CICIDS2017 model's accuracy does not apply to this model.")
-            st.write("**Classification scope:** eligible IPv4 TCP flows with at least two packets and valid duration. Other extracted flows are tracked without a classification.")
-            st.write("**Classes:** Normal and Attack. Attack is a model prediction, not a confirmed DoS/DDoS incident.")
             with st.expander("Feature list and model parameters"):
+                justified_paragraph("The fitted model uses capture-level training labels and has not been independently evaluated. The original CICIDS2017 model's accuracy does not apply to this model. Inference is limited to eligible IPv4 TCP flows; other observed flows remain unclassified. Attack predictions require investigation and are not confirmed DoS/DDoS incidents. Observed source and destination addresses are derived from the first packet of each flow and do not establish attacker or victim identity.")
                 st.dataframe(pd.DataFrame({"Feature":selected_features}),hide_index=True,use_container_width=True)
                 st.json({k:v for k,v in model.get_params().items()})
             st.download_button("Download model profile",data=(BASE_DIR/"Model_Profile.json").read_bytes(),file_name="Model_Profile.json",mime="application/json")
         with st.container(border=True):
             st.subheader("Appearance")
-            st.write("Use the Streamlit menu (⋮) → Settings → Theme to switch between light and dark appearance. Charts follow the selected theme; the logo stays on a light background.")
+            justified_paragraph("Use the Streamlit menu (⋮) → Settings → Theme to switch between light and dark appearance. Charts follow the selected theme; the logo stays on a light background.")
         with st.container(border=True):
             st.subheader("Data and privacy")
-            st.write("This app analyses uploaded traffic offline; it does not capture or monitor live interfaces. History is opt-in and stored on the server. Use a private/local deployment for sensitive data.")
-            st.write("To clear results without deleting saved scans, use Clear current scan in the sidebar.")
-            st.caption(f"ThreatLens {APP_VERSION} · Intelligent Network Traffic Analyser")
+            justified_paragraph("This app analyses uploaded traffic offline; it does not capture or monitor live interfaces. Results remain in the session unless you explicitly save them from Scan History. Saved history is shared on the server and may reset. Only analyse authorised traffic and use a private or local deployment for sensitive data.")
+            justified_paragraph("To clear results without deleting saved scans, use Clear current scan in the sidebar.")

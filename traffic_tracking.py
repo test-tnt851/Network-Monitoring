@@ -44,8 +44,6 @@ def endpoint_table(data, address):
 
 def render_tracking(data, capture_stats, export_csv):
     st.subheader("Observed traffic")
-    st.caption("Investigate observed endpoints, flow timing, protocols and source-to-destination communication.")
-    st.caption("Source and destination follow the first observed packet of each flow, not confirmed attacker or victim identity.")
     if capture_stats:
         c1,c2,c3,c4=st.columns(4)
         for c,label,key in zip([c1,c2,c3,c4],
