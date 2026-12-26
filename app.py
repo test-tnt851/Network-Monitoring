@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from pcap_processor import extract_pcap, FEATURES as PCAP_FEATURES
+from pcap_processor import extract_pcap, prepare_model_features, FEATURES as PCAP_FEATURES
 from traffic_tracking import build_tracking, endpoint_table, render_tracking
 
 st.set_page_config(
@@ -24,9 +24,9 @@ st.set_page_config(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "scan_history.db"
-RESULTS_DIR = BASE_DIR / "scan_results"
-COLORS = {"Normal": "#16a34a", "DDoS": "#dc2626"}
+DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
+RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
+COLORS = {"Normal": "#16a34a", "Attack": "#dc2626"}
 MYT = timezone(timedelta(hours=8))
 
 # Embedded vector artwork: no external images or additional packages needed.
@@ -96,15 +96,18 @@ def load_model():
     model = joblib.load(BASE_DIR / "Final_Random_Forest_Model.pkl")
     features = list(joblib.load(BASE_DIR / "Selected_Network_Features.pkl"))
     if list(model.classes_) != [0, 1]:
-        raise ValueError("Expected model labels 0 (Normal) and 1 (DDoS).")
+        raise ValueError("Expected model labels 0 (Normal) and 1 (Attack).")
     if getattr(model, "n_features_in_", len(features)) != len(features):
         raise ValueError("The model and feature list do not match.")
     if hasattr(model, "feature_names_in_") and list(model.feature_names_in_) != features:
         raise ValueError("Feature names or order do not match the trained model.")
-    return model, features
+    profile = json.loads((BASE_DIR / "Model_Profile.json").read_text(encoding="utf-8"))
+    if profile.get("features") != features or features != PCAP_FEATURES:
+        raise ValueError("Model profile, model and feature extractor must come from the same version.")
+    return model, features, profile
 
 try:
-    model, selected_features = load_model()
+    model, selected_features, model_profile = load_model()
 except Exception as exc:
     st.error(f"Unable to load trained model: {exc}")
     st.stop()
@@ -135,7 +138,7 @@ def init_history():
 def statistics(results):
     total = len(results)
     normal = int(results["Prediction"].eq("Normal").sum())
-    ddos = int(results["Prediction"].eq("DDoS").sum())
+    ddos = int(results["Prediction"].eq("Attack").sum())
     return total, normal, ddos, 100 * ddos / total if total else 0.0
 
 def result_path(scan_id):
@@ -209,7 +212,7 @@ def load_scan(scan_id, features):
     if capture_stats is not None:
         tracking = pd.read_csv(tracking_path(scan_id),compression="gzip",
             dtype={c:"string" for c in ["Source IP","Destination IP","Timestamp","End Timestamp","Protocol"]})
-        if len(tracking) != metadata["original_count"] or int(tracking["Prediction"].isin(["Normal","DDoS"]).sum()) != total:
+        if len(tracking) != metadata["original_count"] or int(tracking["Prediction"].isin(["Normal","Attack"]).sum()) != total:
             raise ValueError("Saved tracking records do not match scan metadata.")
     return metadata, results, tracking, capture_stats
 
@@ -296,6 +299,7 @@ page = st.session_state.page
 header_text, header_art = st.columns([5, 1.2], gap="medium", vertical_alignment="center")
 with header_text:
     st.title("Intelligent Network Traffic Monitoring")
+    st.warning("Provisional Random Forest: trained on the supplied normal and attack capture sessions. No independent validation yet. Attack predictions are not confirmed DoS/DDoS incidents.")
     st.caption(
         "Monitor network activity, detect abnormal traffic and investigate potential security threats."
     )
@@ -329,7 +333,7 @@ def require_results():
 def show_summary(results):
     total, normal, ddos, rate = statistics(results)
     for col, label, value in zip(st.columns(4),
-        ["Total Network Flows", "Normal Traffic", "Predicted DDoS", "Anomaly Rate"],
+        ["Total Network Flows", "Normal Traffic", "Predicted Attack", "Anomaly Rate"],
         [f"{total:,}", f"{normal:,}", f"{ddos:,}", f"{rate:.2f}%" if total else "N/A"]):
         col.metric(label, value)
 
@@ -338,13 +342,13 @@ def show_alert(results):
     if not len(results):
         st.warning("No flows were eligible for model prediction.")
     elif ddos:
-        st.warning(f"Potential DDoS traffic detected: {ddos:,} flows ({rate:.2f}%). Further investigation is recommended.")
+        st.warning(f"Potential attack traffic predicted: {ddos:,} flows ({rate:.2f}%). Further investigation is recommended.")
     else:
-        st.success("No DDoS traffic was predicted by the current model.")
+        st.success("No Attack traffic was predicted by the current model.")
 
 def show_charts(results):
     total, normal, ddos, _ = statistics(results)
-    counts = pd.DataFrame({"Traffic Type": ["Normal", "DDoS"], "Network Flows": [normal, ddos]})
+    counts = pd.DataFrame({"Traffic Type": ["Normal", "Attack"], "Network Flows": [normal, ddos]})
     c1, c2 = st.columns(2)
     with c1, st.container(border=True):
         st.subheader("Network Traffic Distribution")
@@ -356,7 +360,7 @@ def show_charts(results):
                           legend=dict(orientation="h", y=-.12, x=.5, xanchor="center"))
         st.plotly_chart(fig, theme="streamlit", use_container_width=True)
     with c2, st.container(border=True):
-        st.subheader("Normal vs DDoS Traffic")
+        st.subheader("Normal vs Attack Traffic")
         fig = px.bar(counts, x="Traffic Type", y="Network Flows",
                      color="Traffic Type", color_discrete_map=COLORS, text="Network Flows")
         fig.update_traces(textposition="outside", texttemplate="%{text:,}")
@@ -389,16 +393,16 @@ def port_table_for(results):
     ports["Destination Port"] = pd.to_numeric(ports["Destination Port"], errors="coerce")
     ports = ports[ports["Destination Port"].between(0,65535) & (ports["Destination Port"] % 1 == 0)]
     ports["Destination Port"] = ports["Destination Port"].astype(int).astype(str)
-    table = pd.crosstab(ports["Destination Port"], ports["Prediction"]).reindex(columns=["Normal","DDoS"], fill_value=0)
-    table["Total Flows"] = table["Normal"] + table["DDoS"]
-    table["DDoS Rate (%)"] = (100 * table["DDoS"] / table["Total Flows"]).round(2)
+    table = pd.crosstab(ports["Destination Port"], ports["Prediction"]).reindex(columns=["Normal","Attack"], fill_value=0)
+    table["Total Flows"] = table["Normal"] + table["Attack"]
+    table["Attack Rate (%)"] = (100 * table["Attack"] / table["Total Flows"]).round(2)
     return table.sort_values("Total Flows", ascending=False).reset_index()
 
 # 1. DASHBOARD
 if page == "Dashboard":
     st.header("Dashboard")
     if st.session_state.results is None:
-        for col,label in zip(st.columns(4), ["Total Network Flows","Normal Traffic","Predicted DDoS","Anomaly Rate"]):
+        for col,label in zip(st.columns(4), ["Total Network Flows","Normal Traffic","Predicted Attack","Anomaly Rate"]):
             col.metric(label, "—")
         st.info("Upload a network traffic dataset or restore a saved scan.")
         st.button("Go to Traffic Detection", type="primary", on_click=change_page, args=("Traffic Detection",))
@@ -412,6 +416,8 @@ if page == "Dashboard":
             st.caption(f"Capture: {capture['packets_total']:,} packets; {capture['flows_extracted']:,} tracked flows; "
                        f"{st.session_state.removed_count:,} tracking-only flows.")
             st.warning("PCAP model predictions are experimental. Normal is not proof of safe traffic.")
+            if capture.get("used_for_training"):
+                st.caption("This was a training capture, not an independent test.")
             st.button("View Traffic Tracking",on_click=change_page,args=("Traffic Tracking",),key="dashboard_track")
         st.caption("Results describe uploaded network flows; predictions are not confirmed incidents.")
 
@@ -420,7 +426,7 @@ elif page == "Traffic Detection":
     st.header("Traffic Detection")
     st.caption("Upload network flow CSV files or offline PCAP/PCAPNG captures.")
     st.warning("Only upload captures and datasets you are authorized to analyze. On a public deployment, saved scan history is shared; use a private/local app for sensitive data.")
-    st.caption("PCAP: IPv4 TCP/UDP model inference is experimental; other IP traffic remains available for tracking. 50 MiB, 200,000 packets and 30,000 flows maximum.")
+    st.caption("PCAP: model inference supports eligible IPv4 TCP flows only; other IP traffic remains available for tracking. 50 MiB, 200,000 packets and 30,000 flows maximum.")
     uploaded = st.file_uploader("Upload Network Traffic Dataset", type=["csv","pcap","pcapng"],
                                 key=f"traffic_upload_{st.session_state.upload_version}")
     if uploaded is not None:
@@ -439,6 +445,8 @@ elif page == "Traffic Detection":
                         if list(selected_features) != PCAP_FEATURES:
                             raise ValueError("PCAP extractor does not match the trained feature list.")
                         df, capture_stats = extract_pcap(data_bytes)
+                        capture_stats["used_for_training"] = hashlib.sha256(data_bytes).hexdigest() in {
+                            item["capture_sha256"] for item in model_profile["training_capture_checks"]}
                     elif suffix == ".csv":
                         df = pd.read_csv(io.BytesIO(data_bytes))
                     else:
@@ -449,11 +457,11 @@ elif page == "Traffic Detection":
                     df = df.rename(columns={a:b for a,b in aliases.items() if a in df.columns and b not in df.columns})
                     if df.columns.duplicated().any():
                         raise ValueError("Duplicate column names after header cleanup.")
-                    missing = [f for f in selected_features if f not in df.columns]
-                    if missing:
-                        raise ValueError("Missing required features: " + ", ".join(missing))
-                    clean = df[selected_features].apply(pd.to_numeric, errors="coerce")
-                    clean = clean.replace([np.inf,-np.inf],np.nan).dropna().copy()
+                    derived = prepare_model_features(df)
+                    clean = derived.dropna().copy()
+                    for feature in selected_features:
+                        if feature not in df.columns or feature in PCAP_FEATURES[-3:]:
+                            df[feature] = derived[feature]
                     if clean.empty and capture_stats is None:
                         raise ValueError("No valid network flows available.")
                     st.session_state.update(
@@ -475,14 +483,18 @@ elif page == "Traffic Detection":
         c3.metric("Tracking-only Flows" if st.session_state.capture_stats else "Removed Invalid Flows", f"{st.session_state.removed_count:,}")
         if st.session_state.capture_stats:
             cap = st.session_state.capture_stats
+            if cap.get("used_for_training"):
+                st.warning("This exact capture was used to train the model. Its predictions are a training-data demonstration, not an independent test.")
             c1,c2,c3=st.columns(3)
             c1.metric("Captured Packets",f"{cap['packets_total']:,}")
             c2.metric("Tracked IP Packets",f"{cap['packets_tracked']:,}")
             c3.metric("Skipped Packets",f"{cap['packets_skipped']:,}")
-            st.warning("PCAP extraction approximates legacy CICFlowMeter. Predictions may differ from the training CSV; independently validate them. Tracking-only flows are excluded from classification, not labeled Normal.")
+            st.warning("This PCAP uses the same feature extractor as training. Independent captures are still required. Tracking-only flows are excluded from classification, not labeled Normal.")
             if clean.empty:
                 st.info("No flows qualify for classification. Start detection to save tracking-only results.")
             st.download_button("Download Extracted Flow CSV",data=export_csv(df),file_name="Extracted_Network_Flows.csv",mime="text/csv")
+        if st.session_state.capture_stats is None:
+            st.caption("CSV requires the new base features and consistent units/flag definitions. If protocol is absent, provide TCP-only data. Transfer to external CSV exporters is unvalidated.")
         with st.expander("Dataset Preview"):
             st.dataframe(df.head(10), hide_index=True, use_container_width=True)
         with st.expander("Selected Network Features"):
@@ -514,7 +526,7 @@ elif page == "Traffic Detection":
                     st.write("Preparing results...")
                     results = clean.copy()
                     results.insert(0, "Flow ID", clean.index+1)
-                    results["Prediction"] = np.where(predictions == 0,"Normal","DDoS")
+                    results["Prediction"] = np.where(predictions == 0,"Normal","Attack")
                     results["Confidence (%)"] = (np.max(probabilities, axis=1)*100).round(2)
                     for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp","End Timestamp","Packet Count","Payload Bytes","Wire Bytes","SYN Packets","SYN-ACK Packets","RST Packets","Extraction Note"]:
                         if column in df.columns and column not in results.columns:
@@ -589,7 +601,7 @@ elif page == "Traffic Analytics":
         stats = results.groupby("Prediction")[feature].agg(["count","mean","median","std","min","max"]).reset_index()
         medians = stats.set_index("Prediction")["median"]
         c1,c2 = st.columns(2)
-        for col,category in [(c1,"Normal"),(c2,"DDoS")]:
+        for col,category in [(c1,"Normal"),(c2,"Attack")]:
             val = medians.get(category,np.nan)
             col.metric(f"{category} Traffic Median", f"{val:,.4f}" if pd.notna(val) else "N/A")
         if chart == "Box Plot":
@@ -609,21 +621,21 @@ elif page == "Traffic Analytics":
         else:
             port_table = port_table_for(results)
             c1,c2 = st.columns(2)
-            port_filter = c1.selectbox("Traffic Type",["All Traffic","Normal","DDoS"],key="ports_filter")
+            port_filter = c1.selectbox("Traffic Type",["All Traffic","Normal","Attack"],key="ports_filter")
             top_n = c2.selectbox("Number of Ports",[5,10,15,20],index=1)
             sort_by = "Total Flows" if port_filter == "All Traffic" else port_filter
             top = port_table[port_table[sort_by]>0].sort_values(sort_by,ascending=False).head(top_n)
             if top.empty:
                 st.info("No matching port records.")
             else:
-                values = ["Normal","DDoS"] if port_filter == "All Traffic" else [port_filter]
+                values = ["Normal","Attack"] if port_filter == "All Traffic" else [port_filter]
                 long = top.melt(id_vars="Destination Port",value_vars=values,var_name="Prediction",value_name="Network Flows")
                 fig = px.bar(long,x="Destination Port",y="Network Flows",color="Prediction",color_discrete_map=COLORS,barmode="stack",
                              category_orders={"Destination Port":top["Destination Port"].tolist()})
                 fig.update_xaxes(type="category")
                 st.plotly_chart(fig,use_container_width=True)
                 st.dataframe(top,hide_index=True,use_container_width=True)
-                st.caption("DDoS rates use all valid flows for each displayed port. Port numbers alone do not establish the application or confirm an incident.")
+                st.caption("Attack rates use all valid flows for each displayed port. Port numbers alone do not establish the application or confirm an incident.")
     with tab3:
         threshold = st.slider("Low Confidence Threshold (%)",50,100,80)
         low = results[results["Confidence (%)"] < threshold]
@@ -638,7 +650,7 @@ elif page == "Traffic Analytics":
             st.dataframe(low[["Flow ID","Prediction","Confidence (%)"]].head(500),hide_index=True,use_container_width=True)
         st.caption("The histogram uses up to 20,000 sampled flows. Model confidence is not guaranteed correctness.")
     with tab4:
-        category = st.selectbox("Traffic Classification",["All Traffic","Normal","DDoS"],key="correlation_filter")
+        category = st.selectbox("Traffic Classification",["All Traffic","Normal","Attack"],key="correlation_filter")
         data = results if category == "All Traffic" else results[results["Prediction"].eq(category)]
         if len(data)<2:
             st.info("Insufficient records for correlation analysis.")
@@ -665,7 +677,7 @@ elif page == "Detection Records":
     st.header("Detection Records")
     results = require_results()
     c1,c2,c3 = st.columns(3)
-    category = c1.selectbox("Traffic Classification",["All Traffic","Normal","DDoS"])
+    category = c1.selectbox("Traffic Classification",["All Traffic","Normal","Attack"])
     limit = c2.selectbox("Records to Display",[100,500,1000,5000])
     confidence = c3.slider("Minimum Confidence (%)",0,100,0)
     filtered = results[results["Confidence (%)"] >= confidence].copy()
@@ -710,7 +722,7 @@ elif page == "Reports":
         require_results()
     total,normal,ddos,rate = statistics(results)
     elapsed = st.session_state.prediction_time or 0
-    summary = pd.DataFrame({"Metric":["Dataset","Analyzed Time","Total Analyzed Flows","Normal Flows","Predicted DDoS Flows","Anomaly Rate (%)","Removed Invalid Flows","Prediction Time (s)","Prediction Throughput (flows/s)","Average Time per Flow (ms)"],
+    summary = pd.DataFrame({"Metric":["Dataset","Analyzed Time","Total Analyzed Flows","Normal Flows","Predicted Attack Flows","Anomaly Rate (%)","Removed Invalid Flows","Prediction Time (s)","Prediction Throughput (flows/s)","Average Time per Flow (ms)"],
                             "Value":[str(st.session_state.file_name),str(st.session_state.analyzed_time),str(total),str(normal),str(ddos),f"{rate:.4f}" if total else "N/A",str(st.session_state.removed_count),f"{elapsed:.6f}",f"{total/elapsed:.2f}" if elapsed else "N/A",f"{elapsed/total*1000:.6f}" if total else "N/A"]})
     capture=st.session_state.capture_stats
     if capture:
@@ -722,7 +734,7 @@ elif page == "Reports":
     stats.columns = [f"{feature}_{metric}" for feature,metric in stats.columns]
     reports = [
         ("Complete Detection Results",results,"Network_Traffic_Detection_Results.csv"),
-        ("Suspicious Traffic Report",results[results["Prediction"].eq("DDoS")],"Suspicious_Traffic_Report.csv"),
+        ("Suspicious Traffic Report",results[results["Prediction"].eq("Attack")],"Suspicious_Traffic_Report.csv"),
         ("Detection Summary",summary,"Network_Detection_Summary.csv"),
         ("Traffic Descriptive Statistics",stats.reset_index(),"Network_Traffic_Statistics.csv"),
     ]
@@ -746,12 +758,14 @@ elif page == "Reports":
             st.write("No model verdict is available. Inspect Traffic Tracking and obtain a compatible capture.")
         else:
             st.write("Continue monitoring and review unusual endpoint patterns. A Normal prediction is not proof of safety.")
-    st.caption("Reports describe offline model predictions, not confirmed attack events.")
+    st.caption("Reports describe offline model predictions, not confirmed attack events. This provisional model has no independent validation.")
+    if capture and capture.get("used_for_training"):
+        st.warning("This report describes a training capture, not an independent evaluation.")
 
 # 6. SCAN HISTORY
 elif page == "Scan History":
     st.header("Scan History")
-    st.caption("Review and restore completed scans.")
+    st.caption("Review and restore completed scans from this provisional model. Older model history remains separate.")
     if not history_available:
         st.stop()
     try:
@@ -769,15 +783,15 @@ elif page == "Scan History":
 
     c1,c2 = st.columns(2)
     search = c1.text_input("Search dataset name or scan ID")
-    kind = c2.selectbox("Filter Scan History",["All Scans","With Predicted DDoS","No Predicted DDoS"])
+    kind = c2.selectbox("Filter Scan History",["All Scans","With Predicted Attack","No Predicted Attack"])
     filtered = history.copy()
     if search.strip():
         query = search.strip()
         filtered = filtered[filtered["file_name"].str.contains(query,case=False,regex=False) |
                             filtered["scan_id"].str.contains(query,case=False,regex=False)]
-    if kind == "With Predicted DDoS":
+    if kind == "With Predicted Attack":
         filtered = filtered[filtered["ddos"]>0]
-    elif kind == "No Predicted DDoS":
+    elif kind == "No Predicted Attack":
         filtered = filtered[filtered["ddos"]==0]
     if filtered.empty:
         st.info("No matching scans.")
@@ -789,8 +803,8 @@ elif page == "Scan History":
            "Anomaly Rate (%)": (100*filtered["ddos"]/filtered["total"].replace(0,np.nan)).round(2)}
     )
     view = view.rename(columns={"file_name":"Dataset","analyzed_time":"Analyzed Time",
-                               "total":"Analyzed Flows","normal":"Normal","ddos":"Predicted DDoS"})
-    st.dataframe(view[["Scan ID","Dataset","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted DDoS","Anomaly Rate (%)"]],
+                               "total":"Analyzed Flows","normal":"Normal","ddos":"Predicted Attack"})
+    st.dataframe(view[["Scan ID","Dataset","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted Attack","Anomaly Rate (%)"]],
                  hide_index=True,use_container_width=True)
     choices = filtered.set_index("scan_id").to_dict("index")
     selected = st.selectbox("Select a scan",list(choices),
@@ -799,7 +813,7 @@ elif page == "Scan History":
     c1,c2,c3 = st.columns(3)
     c1.metric("Analyzed Flows",f"{entry['total']:,}")
     c2.metric("Normal",f"{entry['normal']:,}")
-    c3.metric("Predicted DDoS",f"{entry['ddos']:,}")
+    c3.metric("Predicted Attack",f"{entry['ddos']:,}")
     col1,col2 = st.columns(2)
     if col1.button("View Scan",type="primary",icon=":material/folder_open:",use_container_width=True):
         try:

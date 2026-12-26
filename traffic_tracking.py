@@ -6,7 +6,7 @@ import streamlit as st
 
 from pcap_processor import TRACK_COLUMNS
 
-COLORS = {"Normal": "#16a34a", "DDoS": "#dc2626", "Not classified": "#94a3b8"}
+COLORS = {"Normal": "#16a34a", "Attack": "#dc2626", "Not classified": "#94a3b8"}
 CATEGORIES = list(COLORS)
 
 
@@ -21,7 +21,7 @@ def build_tracking(dataset, results):
 
 
 def endpoint_table(data, address):
-    cols = [address, "Observed Flows", "Normal", "DDoS", "Not classified"]
+    cols = [address, "Observed Flows", "Normal", "Attack", "Not classified"]
     if address not in data:
         return pd.DataFrame(columns=cols)
     data = data.dropna(subset=[address]).copy()
@@ -30,8 +30,8 @@ def endpoint_table(data, address):
         return pd.DataFrame(columns=cols)
     counts = pd.crosstab(data[address],data["Prediction"]).reindex(columns=CATEGORIES,fill_value=0)
     counts["Observed Flows"] = counts[CATEGORIES].sum(axis=1)
-    counts["DDoS Rate of Classified (%)"] = (100*counts["DDoS"] /
-        (counts["Normal"]+counts["DDoS"]).replace(0,float("nan"))).round(2)
+    counts["Attack Rate of Classified (%)"] = (100*counts["Attack"] /
+        (counts["Normal"]+counts["Attack"]).replace(0,float("nan"))).round(2)
     grouped = data.groupby(address)
     peer = "Destination IP" if address=="Source IP" else "Source IP"
     if peer in data: counts["Unique Peers"] = grouped[peer].nunique()
@@ -39,7 +39,7 @@ def endpoint_table(data, address):
     if "Packet Count" in data: counts["Packets"] = grouped["Packet Count"].sum()
     for flag in ["SYN Packets","SYN-ACK Packets","RST Packets"]:
         if flag in data: counts[flag]=grouped[flag].sum()
-    return counts.reset_index().sort_values(["DDoS","Observed Flows"],ascending=False)
+    return counts.reset_index().sort_values(["Attack","Observed Flows"],ascending=False)
 
 
 def render_tracking(data, capture_stats, export_csv):
@@ -63,7 +63,7 @@ def render_tracking(data, capture_stats, export_csv):
     c1,c2,c3=st.columns(3)
     c1.metric("Unique Flow Source IPs", f"{data['Source IP'].nunique():,}" if "Source IP" in data else "N/A")
     c2.metric("Unique Flow Destination IPs", f"{data['Destination IP'].nunique():,}" if "Destination IP" in data else "N/A")
-    c3.metric("Sources with Predicted DDoS", f"{data.loc[data['Prediction'].eq('DDoS'),'Source IP'].nunique():,}" if "Source IP" in data else "N/A")
+    c3.metric("Sources with Predicted Attack", f"{data.loc[data['Prediction'].eq('Attack'),'Source IP'].nunique():,}" if "Source IP" in data else "N/A")
     status = st.selectbox("Filter traffic", ["All flows", *CATEGORIES], key="tracking_status")
     view = data if status=="All flows" else data[data["Prediction"].eq(status)]
     tabs=st.tabs(["Endpoints","Traffic Timeline","Communications","Tracking Records"])
@@ -93,10 +93,8 @@ def render_tracking(data, capture_stats, export_csv):
             cols=st.columns(3)
             for col,flag in zip(cols,["SYN Packets","SYN-ACK Packets","RST Packets"]):
                 col.metric(flag,f"{int(view[flag].sum()):,}")
-            if int(view["SYN Packets"].sum()) > 0 and int(view["SYN-ACK Packets"].sum()) == 0:
-                st.warning("SYN packets are visible but no SYN-ACK was observed in this selection. Investigate incomplete connections, filtering, one-way captures or unusual SYN activity; this is not a confirmed attack.")
-            st.caption("TCP flags include traffic in both directions and retransmissions. Counts alone do not prove a scan, flood or successful handshake.")
-        st.caption("Unique destination ports and peers help identify unusual communication patterns even when the DDoS model predicts Normal.")
+            st.caption("Descriptive TCP flag statistics only; the Random Forest determines all classifications. Counts alone do not prove an attack.")
+        st.caption("Unique destination ports and peers help identify unusual communication patterns even when the Attack model predicts Normal.")
     with tabs[1]:
         if "Timestamp" not in view:
             st.info("No flow timestamps are available.")
@@ -134,7 +132,7 @@ def render_tracking(data, capture_stats, export_csv):
                 fig=go.Figure(go.Sankey(node=dict(label=[f"Src {v}" for v in sources]+[f"Dst {v}" for v in destinations],
                     pad=14,thickness=15,color=["#2563eb"]*len(sources)+["#0d9488"]*len(destinations)),
                     link=dict(source=top["Source IP"].map(src_idx),target=top["Destination IP"].map(dst_idx),
-                              value=top["Flows"],color=top["Prediction"].map({"Normal":"rgba(22,163,74,.35)","DDoS":"rgba(220,38,38,.55)","Not classified":"rgba(148,163,184,.45)"}))))
+                              value=top["Flows"],color=top["Prediction"].map({"Normal":"rgba(22,163,74,.35)","Attack":"rgba(220,38,38,.55)","Not classified":"rgba(148,163,184,.45)"}))))
                 fig.update_layout(height=550,margin=dict(l=8,r=8,t=8,b=8))
                 st.plotly_chart(fig,use_container_width=True)
                 st.caption("Top 20 endpoint pairs by flow count. Link widths show flow count, not byte volume.")

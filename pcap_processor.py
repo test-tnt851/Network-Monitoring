@@ -1,7 +1,7 @@
 """Offline, bounded PCAP/PCAPNG to bidirectional flow conversion.
 
-The model uses CICIDS2017-style TCP/UDP payload statistics. This is a Python
-approximation of the legacy CICFlowMeter, not a guarantee of identical output.
+The model is trained and tested with this same PCAP feature extractor.
+CICFlowMeter CSV feature semantics may differ; CSV transfer is unvalidated.
 No packet payload is retained or exported.
 """
 from collections import Counter
@@ -13,13 +13,46 @@ import statistics
 
 import pandas as pd
 
-FEATURES = [
+BASE_FEATURES = [
     "Flow Duration", "Total Fwd Packets", "Total Backward Packets",
     "Total Length of Fwd Packets", "Total Length of Bwd Packets",
-    "Flow Bytes/s", "Flow Packets/s", "Packet Length Mean", "Packet Length Std",
-    "Max Packet Length", "Min Packet Length", "Flow IAT Mean", "Flow IAT Std",
-    "Fwd Packet Length Mean", "Bwd Packet Length Mean",
+    "Flow Bytes/s", "Flow Packets/s", "Fwd Packets/s", "Bwd Packets/s",
+    "SYN Flag Count", "ACK Flag Count", "RST Flag Count", "FIN Flag Count",
+    "Flow IAT Mean", "Flow IAT Std",
 ]
+DERIVED_FEATURES = [
+    "SYN Flag Ratio", "Backward-to-Forward Packet Ratio", "ACK Flag Ratio",
+]
+FEATURES = BASE_FEATURES + DERIVED_FEATURES
+
+
+def prepare_model_features(df):
+    """Apply identical feature definitions to extracted flows and CSV input.
+    CIC-style CSV flag semantics must match this extractor for reliable inference.
+    Rows with undefined or invalid feature values are left unclassified.
+    """
+    import numpy as np
+    df = df.copy()
+    missing = [f for f in BASE_FEATURES if f not in df.columns]
+    if missing:
+        raise ValueError("Missing required base features: " + ", ".join(missing))
+    data = df[BASE_FEATURES].apply(pd.to_numeric,errors="coerce")
+    data = data.replace([np.inf,-np.inf],np.nan)
+    fwd, bwd = data["Total Fwd Packets"], data["Total Backward Packets"]
+    total = fwd+bwd
+    data["SYN Flag Ratio"] = data["SYN Flag Count"]/total.where(total>0)
+    data["Backward-to-Forward Packet Ratio"] = bwd/fwd.where(fwd>0)
+    data["ACK Flag Ratio"] = data["ACK Flag Count"]/total.where(total>0)
+    valid = (data[BASE_FEATURES]>=0).all(axis=1) & (data["Flow Duration"]>0) & (total>=2) & (fwd>=1)
+    # Only IPv4 TCP flows are supported by this provisional TCP-trained model.
+    # CSVs may omit protocol; the caller warns that such inputs are unverified.
+    if "Protocol" in df:
+        protocol = df["Protocol"]
+        valid &= protocol.astype(str).str.strip().str.casefold().eq("tcp") | pd.to_numeric(protocol,errors="coerce").eq(6)
+    for flag in ["SYN Flag Count","ACK Flag Count","RST Flag Count","FIN Flag Count"]:
+        valid &= data[flag].le(total)
+    return data[FEATURES].where(valid,axis=0)
+
 TRACK_COLUMNS = [
     "Timestamp", "End Timestamp", "Source IP", "Source Port", "Destination IP",
     "Destination Port", "Protocol", "Packet Count", "Payload Bytes",
@@ -58,6 +91,9 @@ class Flow:
     syn_count: int = 0
     synack_count: int = 0
     rst_count: int = 0
+    all_syn_count: int = 0
+    ack_count: int = 0
+    all_fin_count: int = 0
     fins: set = field(default_factory=set)
 
     def add(self, ts, size, wire, src, sport, flags):
@@ -70,6 +106,9 @@ class Flow:
             self.syn_count += int(bool(flags & 2) and not bool(flags & 16))
             self.synack_count += int(bool(flags & 2) and bool(flags & 16))
             self.rst_count += int(bool(flags & 4))
+            self.all_syn_count += int(bool(flags & 2))
+            self.ack_count += int(bool(flags & 16))
+            self.all_fin_count += int(bool(flags & 1))
         if size is not None:
             self.lengths.append(size)
             (self.forward if forward else self.backward).append(size)
@@ -93,15 +132,15 @@ class Flow:
         })
         if not self.eligible:
             return r
+        if self.proto != 6:
+            r["Extraction Note"] = "UDP flow (tracking only; model trained on TCP)"
+            return r
         if n < 2 or duration <= 0:
             r["Extraction Note"] = "Single packet / zero-duration flow"
             return r
         if len(self.lengths) != n:
             r["Extraction Note"] = "Missing or malformed transport header"
             return r
-        # Historical BasicFlow includes the initial payload twice in the
-        # global packet-length summary, but NOT in actual packet/byte totals.
-        lens = self.lengths + self.lengths[:1]
         ordered = sorted(self.times)
         iats = [b-a for a,b in zip(ordered, ordered[1:])]
         fbytes, bbytes = sum(self.forward), sum(self.backward)
@@ -110,13 +149,14 @@ class Flow:
             "Total Length of Fwd Packets": fbytes, "Total Length of Bwd Packets": bbytes,
             "Flow Bytes/s": (fbytes+bbytes)*1_000_000/duration,
             "Flow Packets/s": n*1_000_000/duration,
-            "Packet Length Mean": statistics.mean(lens),
-            "Packet Length Std": statistics.stdev(lens),
-            "Max Packet Length": max(lens), "Min Packet Length": min(lens),
+            "Fwd Packets/s":len(self.forward)*1_000_000/duration,
+            "Bwd Packets/s":len(self.backward)*1_000_000/duration,
+            "SYN Flag Count":self.all_syn_count,
+            "ACK Flag Count":self.ack_count,
+            "RST Flag Count":self.rst_count,
+            "FIN Flag Count":self.all_fin_count,
             "Flow IAT Mean": statistics.mean(iats),
             "Flow IAT Std": statistics.stdev(iats) if len(iats)>1 else 0.0,
-            "Fwd Packet Length Mean": statistics.mean(self.forward) if self.forward else 0.0,
-            "Bwd Packet Length Mean": statistics.mean(self.backward) if self.backward else 0.0,
             "Extraction Note": "Eligible for experimental model prediction",
         })
         return r
@@ -338,7 +378,10 @@ def extract_pcap(data: bytes):
     if not completed:
         raise ValueError("No trackable IP packets were found in this capture.")
     df = pd.DataFrame([f.row() for f in sorted(completed, key=lambda f: f.first)])
-    # The legacy capture parser only handled IPv4 and two or more packets.
+    durations = df["Flow Duration"].copy()
+    df[FEATURES] = prepare_model_features(df)
+    df["Flow Duration"] = durations
+    # Classification remains limited to eligible IPv4 TCP flows.
     # Drop unsupported/undefined feature rows for model inference, but keep tracking.
     eligible_count = int(df[FEATURES].notna().all(axis=1).sum())
     summary = {
