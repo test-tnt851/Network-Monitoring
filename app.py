@@ -29,7 +29,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -44,6 +44,10 @@ st.markdown("""
 .tl-logo-frame {display:flex;align-items:center;justify-content:center;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow:hidden;background:#fff;border:1px solid rgba(16,36,58,.08);border-radius:13px;padding:15px 18px;margin:0 0 .8rem;box-shadow:0 1px 4px rgba(16,36,58,.10);}
 .tl-logo-frame img {display:block;width:100% !important;max-width:100% !important;min-width:0;height:auto !important;object-fit:contain;box-sizing:border-box;flex:0 1 auto;margin:0;}
 .st-key-tl_summary {margin-bottom:1.05rem;}
+.tl-overview-intro {padding:0 0 .65rem;}
+.tl-overview-intro .tl-intro-lead {font-size:clamp(1.02rem,1.4vw,1.23rem);font-weight:600;line-height:1.4;margin:0 0 .65rem;color:inherit;opacity:.85;}
+.tl-overview-intro .tl-intro-copy {font-size:1rem;line-height:1.7;text-align:justify;text-justify:inter-word;margin:0;}
+@media (max-width:600px) {.tl-overview-intro .tl-intro-copy{text-align:left;}}
 [data-testid="stSidebar"] button {min-height:41px; border-radius:7px; justify-content:flex-start; text-align:left; font-weight:550; transition:background .16s ease,border-color .16s ease;}
 [data-testid="stSidebar"] button[kind="secondary"] {border-color:transparent;background:transparent;}
 [data-testid="stSidebar"] button[kind="secondary"]:hover {background:color-mix(in srgb,#2563EB 11%,transparent);border-color:transparent;color:#2563EB;}
@@ -307,7 +311,20 @@ with st.sidebar:
             st.rerun()
 
 page = st.session_state.page
-st.title(page)
+if page == "Overview":
+    st.title("Intelligent Network Traffic Monitoring and Anomaly Detection")
+    st.markdown(
+        '<div class="tl-overview-intro">'
+        '<p class="tl-intro-lead">Discover potential threats within your network traffic.</p>'
+        '<p class="tl-intro-copy">ThreatLens enables users to analyse network traffic, identify suspicious activities '
+        'and investigate potential security threats through intelligent traffic classification and interactive visual analytics.</p>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    st.divider()
+    st.header("Overview")
+else:
+    st.title(page)
 if st.session_state.scan_notice:
     st.toast(st.session_state.scan_notice, icon=":material/check_circle:")
     st.session_state.scan_notice = None
