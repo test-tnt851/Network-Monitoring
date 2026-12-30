@@ -1,0 +1,49 @@
+{
+  "model_status": "CICIDS2017 DDoS binary Random Forest; validated on the notebook's selected benchmark subset, not on raw PCAP or independent production traffic.",
+  "dataset": "CICIDS2017 Friday afternoon DDoS subset",
+  "label_mapping": {
+    "0": "Normal",
+    "1": "DDoS"
+  },
+  "feature_count": 15,
+  "features": [
+    "Flow Duration",
+    "Total Fwd Packets",
+    "Total Backward Packets",
+    "Total Length of Fwd Packets",
+    "Total Length of Bwd Packets",
+    "Flow Bytes/s",
+    "Flow Packets/s",
+    "Packet Length Mean",
+    "Packet Length Std",
+    "Max Packet Length",
+    "Min Packet Length",
+    "Flow IAT Mean",
+    "Flow IAT Std",
+    "Fwd Packet Length Mean",
+    "Bwd Packet Length Mean"
+  ],
+  "scikit_learn_version": "1.6.1",
+  "parameters": {
+    "bootstrap": true,
+    "ccp_alpha": 0.0,
+    "class_weight": "balanced",
+    "criterion": "gini",
+    "max_depth": 15,
+    "max_features": "sqrt",
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 1,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
+    "n_estimators": 50,
+    "n_jobs": -1,
+    "oob_score": false,
+    "random_state": 42,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "input_contract": "CICFlowMeter-compatible CSV only. Do not use the OSPF PCAP extractor."
+}
