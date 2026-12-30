@@ -16,7 +16,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from traffic_tracking import build_tracking, endpoint_table, render_tracking
-from model_registry import (DEFAULT_MODEL, MODEL_NAMES, PREDICTION_NAMES, load_bundle, input_types,
+from model_registry import (DEFAULT_MODEL, SELECTABLE_MODELS, MODEL_NAMES, PREDICTION_NAMES, load_bundle, input_types,
                             prepare_upload, predicted_category)
 
 st.set_page_config(
@@ -30,7 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.6"
+APP_VERSION = "2.7"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -335,6 +335,9 @@ with st.sidebar:
 
 page = st.session_state.page
 model_key = st.session_state.model_key
+direct_ospf = model_key == "ospf_direct"
+record_unit = "window" if direct_ospf else "flow"
+record_units = record_unit + "s"
 if page == "Overview":
     st.title("Intelligent Network Traffic Monitoring and Anomaly Detection")
     st.markdown(
@@ -352,8 +355,8 @@ else:
 
 if page == "New Scan":
     choice = st.radio(
-        "Selected Model", list(MODEL_NAMES), format_func=MODEL_NAMES.get,
-        index=list(MODEL_NAMES).index(model_key), horizontal=True,
+        "Selected Model", SELECTABLE_MODELS, format_func=MODEL_NAMES.get,
+        index=SELECTABLE_MODELS.index(model_key) if model_key in SELECTABLE_MODELS else 0, horizontal=True,
         key=f"model_choice_{st.session_state.upload_version}",
         help="Choose one of the two independent Random Forest models."
     )
@@ -363,9 +366,12 @@ if page == "New Scan":
     if model_key == "ddos":
         st.caption("Analyse network traffic for potential DDoS anomalies.")
     else:
-        st.caption("Analyse traffic anomalies associated with the OSPF lab scenario.")
+        st.caption("Analyse IPv4 OSPFv2 routing messages in 10-second observation windows.")
+        st.warning("Provisional lab model trained on two capture sessions; independent accuracy is not established. An anomaly does not identify a specific rogue router.")
 elif st.session_state.results is not None and page != "Scan History":
     st.caption(f"Selected Model: {MODEL_NAMES[model_key]}")
+    if direct_ospf:
+        st.warning("Provisional OSPF window predictions are not independently validated and do not identify an attacker. Legitimate topology changes may be flagged.")
     if model_key == "ddos" and st.session_state.capture_stats is not None:
         st.caption("PCAP-based DDoS predictions are experimental; accuracy on raw captures has not been validated.")
 
@@ -388,7 +394,7 @@ def require_results(allow_empty=False):
                   args=("New Scan",), key=f"go_{page}")
         st.stop()
     if st.session_state.results.empty and not allow_empty:
-        st.warning("No flows were eligible for model classification. You can still inspect all observed flows.")
+        st.warning(f"No {record_units} were eligible for model classification. You can still inspect the observed traffic.")
         st.button("View observed traffic", on_click=investigate,
                   args=("All Traffic", "Traffic tracking"), key=f"track_{page}")
         st.stop()
@@ -405,10 +411,10 @@ def metric_card(col, label, value, accent, note=""):
 def show_summary(results):
     total, normal, attack, rate = statistics(results)
     details = [
-        ("Analyzed flows", f"{total:,}", "#2563EB", "Eligible model inputs"),
+        (f"Analyzed {record_units}", f"{total:,}", "#2563EB", "Eligible model inputs"),
         ("Normal traffic", f"{normal:,}", "#159956", f"{100*normal/total:.2f}% of classified" if total else "No model verdict"),
-        ("Predicted attacks", f"{attack:,}", "#E04B4B", "Investigate suspicious flows"),
-        ("Anomaly rate", f"{rate:.2f}%" if total else "N/A", "#D97706", "Of classified flows only"),
+        ("Predicted anomalies" if direct_ospf else "Predicted attacks", f"{attack:,}", "#E04B4B", f"Investigate suspicious {record_units}"),
+        ("Anomaly rate", f"{rate:.2f}%" if total else "N/A", "#D97706", f"Of classified {record_units} only"),
     ]
     for col, args in zip(st.columns(4), details):
         metric_card(col, *args)
@@ -418,9 +424,9 @@ def show_alert(results):
     if not total:
         st.warning("No model verdict is available for this scan. Investigate the observed traffic instead.")
     elif attack:
-        st.warning(f"Potential attack traffic: {attack:,} flows ({rate:.2f}% of classified). Investigate before confirming an incident.", icon=":material/warning:")
+        st.warning(f"Potential anomalous traffic: {attack:,} {record_units} ({rate:.2f}% of classified). Investigate before confirming an incident.", icon=":material/warning:")
     else:
-        st.success("No Attack flows predicted. A Normal verdict does not prove safe traffic.", icon=":material/check_circle:")
+        st.success(f"No anomalous {record_units} predicted. A Normal verdict does not prove safe traffic.", icon=":material/check_circle:")
 
 def plot_chart(fig, key, height=305):
     fig.update_layout(height=height, margin=dict(l=8,r=12,t=15,b=12),
@@ -441,14 +447,14 @@ def show_charts(results):
             counts = pd.DataFrame({"Prediction": ["Normal", "Attack"], "Flows":[normal,attack]})
             fig = px.pie(counts, names="Prediction", values="Flows", color="Prediction",
                          color_discrete_map=COLORS, hole=.73)
-            fig.update_traces(textinfo="none", sort=False, hovertemplate="%{label}: %{value:,} flows (%{percent})<extra></extra>")
+            fig.update_traces(textinfo="none", sort=False, hovertemplate="%{label}: %{value:,} " + record_units + " (%{percent})<extra></extra>")
             fig.add_annotation(text=f"<b>{total:,}</b><br>Classified",x=.5,y=.5,showarrow=False,font=dict(size=17))
             plot_chart(fig,"overview_donut",height=258)
-            st.caption("Only classified flows are included in this distribution.")
+            st.caption(f"Only classified {record_units} are included in this distribution.")
         else:
-            st.info("No eligible flows were classified.")
+            st.info(f"No eligible {record_units} were classified.")
     with c2, st.container(border=True):
-        st.subheader("Flow-start timeline")
+        st.subheader("Window-start timeline" if direct_ospf else "Flow-start timeline")
         data = observed_data()
         if data is None or "Timestamp" not in data:
             st.info("No timestamps available in this file.")
@@ -469,13 +475,20 @@ def show_charts(results):
                 fig = px.bar(timeline,x="Time",y="Flows",color="Prediction",color_discrete_map=COLORS,
                              category_orders={"Prediction":list(COLORS)},barmode="stack")
                 fig.update_xaxes(title_text="Capture time (MYT)")
-                fig.update_yaxes(title_text="Flow starts")
+                fig.update_yaxes(title_text="Window starts" if direct_ospf else "Flow starts")
                 plot_chart(fig,"overview_timeline",height=258)
-                st.caption(f"Flow starts per {step}; not packet rate. Includes observed unclassified flows when available.")
+                st.caption(f"{record_unit.title()} starts per {step}; not packet rate. Includes observed unclassified {record_units} when available.")
                 if st.session_state.capture_stats is None:
                     st.caption("Naive CSV timestamps interpreted as UTC.")
                 
 def show_endpoints(results):
+    if direct_ospf:
+        if "Router IDs" in results and len(results):
+            st.subheader("Observed OSPF routing activity")
+            cols=[c for c in ["Timestamp","Router IDs","Router Source IPs","OSPF Packet Count","Hello Count","DBD Count","LS Request Count","LS Update Count","LS Ack Count","Prediction"] if c in results]
+            st.dataframe(results[cols],hide_index=True,use_container_width=True)
+            st.caption("Router identities are observed metadata only. The model classifies entire observation windows, not individual routers.")
+        return
     suspects = results[results["Prediction"].eq("Attack")]
     if suspects.empty or not any(c in suspects for c in ["Source IP","Destination IP"]):
         return
@@ -498,7 +511,7 @@ def show_capture_details():
     cap = st.session_state.capture_stats
     if cap:
         cols = st.columns(4)
-        for col,label,value in zip(cols,["Captured packets","Observed flows","Tracking-only flows","Skipped packets"],
+        for col,label,value in zip(cols,["Captured packets",f"Observed {record_units}",f"Tracking-only {record_units}","Skipped packets"],
                                   [cap["packets_total"],cap["flows_extracted"],st.session_state.removed_count,cap["packets_skipped"]]):
             col.metric(label,f"{value:,}")
         if cap.get("used_for_training"):
@@ -530,8 +543,8 @@ def processing_summary(results):
     with st.expander("Processing Summary"):
         c1,c2,c3 = st.columns(3)
         c1.metric("Prediction Time", f"{elapsed:.4f} s")
-        c2.metric("Prediction Throughput", f"{len(results)/elapsed:,.2f} flows/s" if elapsed else "N/A")
-        c3.metric("Average Time per Flow", f"{elapsed/len(results)*1000:.6f} ms")
+        c2.metric("Prediction Throughput", f"{len(results)/elapsed:,.2f} {record_units}/s" if elapsed else "N/A")
+        c3.metric(f"Average Time per {record_unit.title()}", f"{elapsed/len(results)*1000:.6f} ms")
         st.caption("Batch prediction only; excludes preprocessing, probability calculation and rendering.")
 
 def export_csv(data):
@@ -556,7 +569,7 @@ def port_table_for(results):
 def render_detection_records():
     results = require_results(allow_empty=True)
     if results.empty:
-        st.info("No classified flows. Switch to Traffic tracking to inspect observed traffic.")
+        st.info(f"No classified {record_units}. Switch to Traffic tracking to inspect observed traffic.")
         return
     c1,c2,c3 = st.columns(3)
     category = c1.selectbox("Traffic Classification",["All Traffic","Normal","Attack"],key="record_class")
@@ -566,7 +579,7 @@ def render_detection_records():
     if category != "All Traffic":
         filtered = filtered[filtered["Prediction"].eq(category)]
     c1,c2 = st.columns(2)
-    flow_id = c1.text_input("Search Flow ID",key="record_flow_id")
+    flow_id = c1.text_input(f"Search {record_unit.title()} ID",key="record_flow_id")
     sort = c2.selectbox("Sort Records",["Original Flow Order","Highest Confidence","Lowest Confidence"],key="record_sort")
     if flow_id.strip():
         filtered = filtered[filtered["Flow ID"].astype(str).eq(flow_id.strip())]
@@ -585,18 +598,18 @@ def render_detection_records():
                 filtered = filtered[filtered[column].astype(str).str.strip().eq(value.strip())]
     filtered = filtered.sort_values("Flow ID" if sort=="Original Flow Order" else "Confidence (%)",
                                     ascending=sort!="Highest Confidence")
-    st.metric("Matching Network Flows",f"{len(filtered):,}")
-    priority = ["Flow ID","Prediction","Predicted Category","Selected Model","Confidence (%)","Timestamp","Source IP","Source Port","Destination IP","Destination Port","Protocol"]
+    st.metric(f"Matching {record_units.title()}",f"{len(filtered):,}")
+    priority = ["Flow ID","Prediction","Predicted Category","Selected Model","Confidence (%)","Timestamp","End Timestamp","Router IDs","Router Source IPs","OSPF Area IDs","OSPF Packet Count","Unique Router Count","Source IP","Source Port","Destination IP","Destination Port","Protocol"]
     order = [c for c in priority if c in filtered] + [c for c in filtered if c not in priority]
     filtered = filtered[order]
     with st.expander("Displayed columns"):
         shown = st.multiselect("Choose columns",order,default=[c for c in priority if c in order],key="record_columns")
     if shown:
         st.dataframe(filtered[shown].head(limit),hide_index=True,use_container_width=True,height=480,
-                     column_config={"Confidence (%)":st.column_config.NumberColumn(format="%.2f%%")})
-        st.caption(f"Showing {min(limit,len(filtered)):,} of {len(filtered):,} matching flows.")
+                     column_config={"Flow ID":st.column_config.NumberColumn(f"{record_unit.title()} ID"),"Confidence (%)":st.column_config.NumberColumn(format="%.2f%%")})
+        st.caption(f"Showing {min(limit,len(filtered)):,} of {len(filtered):,} matching {record_units}.")
     st.download_button("Download filtered records",data=export_csv(filtered),file_name="Filtered_Detection_Results.csv",mime="text/csv")
-    st.caption("Flow ID is the original dataset record number. Confidence is the model's estimated class probability.")
+    st.caption(f"{record_unit.title()} ID is the original dataset record number. Confidence is the model's estimated class probability, not validated certainty.")
 
 # A single body placeholder replaces previous page content cleanly on automatic transitions.
 page_content = st.empty()
@@ -611,10 +624,10 @@ with page_content.container():
                 c1.button("Start new scan", type="primary", icon=":material/upload_file:", on_click=change_page,args=("New Scan",),use_container_width=True)
                 c2.button("Open scan history", icon=":material/history:", on_click=change_page,args=("Scan History",),use_container_width=True)
             for col,args in zip(st.columns(4),[
-                ("Analyzed flows","—","#2563EB","No scan loaded"),
+                (f"Analyzed {record_units}","—","#2563EB","No scan loaded"),
                 ("Normal traffic","—","#159956","No predictions"),
-                ("Predicted attacks","—","#E04B4B","No predictions"),
-                ("Anomaly rate","—","#D97706","Of classified flows")]):
+                ("Predicted anomalies" if direct_ospf else "Predicted attacks","—","#E04B4B","No predictions"),
+                ("Anomaly rate","—","#D97706",f"Of classified {record_units}")]):
                 metric_card(col,*args)
         else:
             results = st.session_state.results
@@ -622,7 +635,7 @@ with page_content.container():
                 show_summary(results)
             show_alert(results)
             c1,c2,c3 = st.columns([1.2,1.2,1])
-            c1.button("Investigate attack flows",type="primary",icon=":material/troubleshoot:",on_click=investigate,args=("Attack",),use_container_width=True,disabled=not results["Prediction"].eq("Attack").any())
+            c1.button(f"Investigate anomalous {record_units}",type="primary",icon=":material/troubleshoot:",on_click=investigate,args=("Attack",),use_container_width=True,disabled=not results["Prediction"].eq("Attack").any())
             c2.button("View observed traffic",icon=":material/route:",on_click=investigate,args=("All Traffic","Traffic tracking"),use_container_width=True)
             c3.button("Export reports",icon=":material/download:",on_click=change_page,args=("Reports",),use_container_width=True)
             show_charts(results)
@@ -666,29 +679,33 @@ with page_content.container():
             clean = st.session_state.clean_data
             st.success("Dataset validated. Ready for analysis.", icon=":material/check_circle:")
             c1,c2,c3 = st.columns(3)
-            c1.metric("Original Flows", f"{len(df):,}")
-            c2.metric("Valid Flows", f"{len(clean):,}")
-            c3.metric("Tracking-only Flows" if st.session_state.capture_stats else "Removed Invalid Flows", f"{st.session_state.removed_count:,}")
+            c1.metric(f"Original {record_units.title()}", f"{len(df):,}")
+            c2.metric(f"Valid {record_units.title()}", f"{len(clean):,}")
+            c3.metric(f"Tracking-only {record_units.title()}" if st.session_state.capture_stats else f"Removed Invalid {record_units.title()}", f"{st.session_state.removed_count:,}")
             if st.session_state.capture_stats:
                 cap = st.session_state.capture_stats
                 if cap.get("used_for_training"):
                     st.warning("This exact capture was used to train the model. Its predictions are a training-data demonstration, not an independent test.")
                 c1,c2,c3=st.columns(3)
                 c1.metric("Captured Packets",f"{cap['packets_total']:,}")
-                c2.metric("Tracked IP Packets",f"{cap['packets_tracked']:,}")
+                c2.metric("Parsed OSPF Packets" if direct_ospf else "Tracked IP Packets",f"{cap['packets_tracked']:,}")
                 c3.metric("Skipped Packets",f"{cap['packets_skipped']:,}")
                 if model_key == "ddos":
                     st.warning("PCAP-based DDoS predictions are experimental. The 15 CICIDS2017 features are reconstructed for eligible IPv4 TCP/UDP flows; accuracy on raw captures has not been validated.")
+                elif direct_ospf:
+                    st.caption("Direct OSPFv2 features include message counts, Hello/Dead intervals, neighbour changes, LSA sequence/body changes and Router-LSA base metrics. Partial or malformed windows do not receive a verdict.")
                 else:
-                    st.caption("OSPF-associated anomalies are inferred from eligible IPv4 TCP flows, not OSPF control packets directly. Other flows are tracked without a verdict.")
+                    st.caption("Legacy OSPF-associated anomalies are inferred from IPv4 TCP flows.")
                 if clean.empty:
-                    st.info("No flows qualify for classification. Analyse traffic to view tracking-only results.")
-                st.download_button("Download Extracted Flow CSV",data=export_csv(df),file_name="Extracted_Network_Flows.csv",mime="text/csv")
+                    st.info(f"No {record_units} qualify for classification. Analyse traffic to view tracking-only results.")
+                st.download_button(f"Download Extracted {record_unit.title()} CSV",data=export_csv(df),file_name="Extracted_OSPF_Windows.csv" if direct_ospf else "Extracted_Network_Flows.csv",mime="text/csv")
             if st.session_state.capture_stats is None:
                 if model_key == "ddos":
                     st.caption("Use the original CICIDS2017 feature definitions and units. Existing ground-truth Label columns are not used as inputs. A training-set CSV is a demonstration, not independent validation.")
+                elif direct_ospf:
+                    st.caption("CSV must contain the same 30 direct OSPF features from complete 10-second windows. Do not upload old TCP feature CSVs.")
                 else:
-                    st.caption("CSV requires consistent OSPF-model feature units and flag definitions. If protocol is absent, provide TCP-only data. Transfer to external CSV exporters is unvalidated.")
+                    st.caption("Legacy TCP CSV requires consistent OSPF-associated model feature units and flag definitions.")
             with st.expander("Dataset Preview"):
                 st.dataframe(df.head(10), hide_index=True, use_container_width=True)
             with st.expander("Selected Network Features"):
@@ -702,7 +719,7 @@ with page_content.container():
                 with st.status("Traffic detection in progress...", expanded=True) as status:
                     progress = st.progress(0)
                     try:
-                        st.write("Preparing validated network flows...")
+                        st.write(f"Preparing validated network {record_units}...")
                         progress.progress(15)
                         st.write("Analyzing network traffic...")
                         start = time.perf_counter()
@@ -719,11 +736,17 @@ with page_content.container():
                         results["Predicted Category"] = predicted_category(predictions, model_key)
                         results["Selected Model"] = MODEL_NAMES[model_key]
                         results["Confidence (%)"] = (np.max(probabilities, axis=1)*100).round(2)
-                        for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp","End Timestamp","Packet Count","Payload Bytes","Wire Bytes","SYN Packets","SYN-ACK Packets","RST Packets","Extraction Note"]:
+                        for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp","End Timestamp","Packet Count","Payload Bytes","Wire Bytes","SYN Packets","SYN-ACK Packets","RST Packets","Extraction Note","Router IDs","Router Source IPs","OSPF Area IDs","Destination IPs","Complete Window"]:
                             if column in df.columns and column not in results.columns:
                                 results[column] = df.loc[clean.index,column]
                         timestamp = datetime.now(MYT).strftime("%d %b %Y, %I:%M:%S %p MYT")
-                        tracking = build_tracking(df,results) if st.session_state.capture_stats is not None else None
+                        if st.session_state.capture_stats is not None and direct_ospf:
+                            tracking = df.copy()
+                            tracking.insert(0,"Flow ID",tracking.index+1)
+                            tracking["Prediction"] = tracking["Flow ID"].map(results.set_index("Flow ID")["Prediction"]).fillna("Not classified")
+                            tracking["Confidence (%)"] = tracking["Flow ID"].map(results.set_index("Flow ID")["Confidence (%)"])
+                        else:
+                            tracking = build_tracking(df,results) if st.session_state.capture_stats is not None else None
                         st.session_state.update(results=results, tracking=tracking, prediction_time=elapsed, analyzed_time=timestamp)
                         progress.progress(90)
                         st.session_state.history_saved_requested = False
@@ -735,7 +758,7 @@ with page_content.container():
                         status.update(label="Traffic detection failed", state="error", expanded=True)
                 if failed:
                     st.stop()
-                st.session_state.scan_notice = f"Analysis complete · {len(results):,} classified flows"
+                st.session_state.scan_notice = f"Analysis complete · {len(results):,} classified {record_units}"
                 change_page("Overview")
                 page_content.empty()
                 st.rerun()
@@ -743,9 +766,9 @@ with page_content.container():
             st.info("You are viewing a saved scan. Upload a compatible dataset to run another detection.")
         if st.session_state.results is not None:
             results = st.session_state.results
-            st.success(f"Processing completed. {len(results):,} flows classified.")
+            st.success(f"Processing completed. {len(results):,} {record_units} classified.")
             if st.session_state.capture_stats:
-                st.caption(f"{st.session_state.removed_count:,} additional flows are available for tracking without a model verdict.")
+                st.caption(f"{st.session_state.removed_count:,} additional {record_units} are available for tracking without a model verdict.")
                 st.button("View Traffic Tracking",icon=":material/route:",type="primary",on_click=investigate,args=("All Traffic","Traffic tracking"))
             st.button("View Analytics", icon=":material/arrow_forward:", type="primary",
                       on_click=change_page, args=("Analytics",))
@@ -759,7 +782,7 @@ with page_content.container():
     # 3. TRAFFIC ANALYTICS
     elif page == "Analytics":
         results = require_results()
-        tab1,tab2,tab3,tab4,tab5 = st.tabs(["Flow features","Destination ports","Confidence","Correlation","Feature importance"])
+        tab1,tab2,tab3,tab4,tab5 = st.tabs(["OSPF features" if direct_ospf else "Flow features","OSPF message types" if direct_ospf else "Destination ports","Confidence","Correlation","Feature importance"])
         sample = results.sample(n=min(20000,len(results)), random_state=42)
         with tab1:
             c1,c2 = st.columns(2)
@@ -781,9 +804,19 @@ with page_content.container():
             st.plotly_chart(fig,use_container_width=True)
             st.subheader("Descriptive Statistics")
             st.dataframe(stats.round(4),hide_index=True,use_container_width=True)
-            st.caption("Box plots and histograms use up to 20,000 sampled flows; statistics use all valid flows. Per-flow rates are not aggregate network utilization.")
+            st.caption(f"Box plots and histograms use up to 20,000 sampled {record_units}; statistics use all valid {record_units}.")
         with tab2:
-            if "Destination Port" not in results:
+            if direct_ospf:
+                message_cols=["Hello Count","DBD Count","LS Request Count","LS Update Count","LS Ack Count"]
+                message_totals=results.groupby("Prediction")[message_cols].sum().reset_index().melt(id_vars="Prediction",var_name="Message Type",value_name="Packet Count")
+                fig=px.bar(message_totals,x="Message Type",y="Packet Count",color="Prediction",color_discrete_map=COLORS,barmode="group")
+                st.plotly_chart(fig,use_container_width=True)
+                st.caption("Counts of decoded OSPF messages in classified observation windows, not individual attacker packets.")
+                changes=["LSA Sequence Changes","LSA Body Changes","Same Sequence Body Changes","Router LSA Metric Changes","Hello Interval Changes","Dead Interval Changes","Hello Neighbor Set Changes"]
+                st.subheader("Observed control-plane changes")
+                st.dataframe(results[[c for c in ["Timestamp","Router IDs",*changes,"Prediction"] if c in results]],hide_index=True,use_container_width=True)
+                st.caption("Changes are measured against earlier observations within the same capture. Legitimate convergence and topology changes can also change these fields.")
+            elif "Destination Port" not in results:
                 st.info("No destination port information is available.")
             else:
                 port_table = port_table_for(results)
@@ -808,7 +841,7 @@ with page_content.container():
             low = results[results["Confidence (%)"] < threshold]
             c1,c2,c3 = st.columns(3)
             c1.metric("Average Confidence",f"{results['Confidence (%)'].mean():.2f}%")
-            c2.metric("Low Confidence Flows",f"{len(low):,}")
+            c2.metric(f"Low Confidence {record_units.title()}",f"{len(low):,}")
             c3.metric("Low Confidence Rate",f"{100*len(low)/len(results):.2f}%")
             fig = px.histogram(sample,x="Confidence (%)",color="Prediction",color_discrete_map=COLORS,nbins=30,barmode="overlay",opacity=.65)
             fig.add_vline(x=threshold,line_dash="dash",annotation_text="Threshold")
@@ -837,10 +870,17 @@ with page_content.container():
     # 4. TRAFFIC INVESTIGATION
     elif page == "Traffic Investigation":
         require_results(allow_empty=True)
-        mode = st.radio("Investigation view", ["Flow records","Traffic tracking"],horizontal=True,
+        mode = st.radio("Investigation view", ["Flow records","Traffic tracking"],format_func=lambda v: "Window records" if direct_ospf and v=="Flow records" else v,horizontal=True,
                         key="investigation_mode",label_visibility="collapsed")
         if mode == "Flow records":
             render_detection_records()
+        elif direct_ospf:
+            data=observed_data()
+            st.subheader("Observed OSPF windows")
+            st.caption("Each row is a 10-second observation window. Router IDs are observed participants; a window verdict is not a router verdict.")
+            cols=[c for c in ["Flow ID","Timestamp","End Timestamp","Router IDs","Router Source IPs","OSPF Area IDs","Destination IPs","Packet Count","Prediction","Confidence (%)","Extraction Note"] if c in data]
+            st.dataframe(data[cols],hide_index=True,use_container_width=True,column_config={"Flow ID":st.column_config.NumberColumn("Window ID")})
+            st.download_button("Download OSPF tracking CSV",data=export_csv(data),file_name="OSPF_Window_Tracking.csv",mime="text/csv")
         else:
             render_tracking(observed_data(),st.session_state.capture_stats,export_csv)
 
@@ -859,6 +899,9 @@ with page_content.container():
         if capture:
             summary=pd.concat([summary,pd.DataFrame({"Metric":["Capture Packets","Tracked IP Packets","Skipped Packets","Tracking-only Flows","Capture Start (MYT)","Capture End (MYT)","Truncated Packets","Out-of-order Packets"],
                 "Value":[str(capture["packets_total"]),str(capture["packets_tracked"]),str(capture["packets_skipped"]),str(st.session_state.removed_count),capture["capture_start"],capture["capture_end"],str(capture["truncated_packets"]),str(capture["out_of_order_packets"])]})],ignore_index=True)
+        if direct_ospf:
+            summary["Metric"]=summary["Metric"].str.replace("Flows","Windows",regex=False).str.replace("Flow","Window",regex=False).str.replace("flows/s","windows/s",regex=False).str.replace("Predicted Attack","Predicted Anomaly",regex=False)
+            summary=pd.concat([summary,pd.DataFrame({"Metric":["Model validation","Analysis unit"],"Value":["Provisional; independent accuracy not established; no attacker attribution","10-second OSPF observation window"]})],ignore_index=True)
         st.subheader("Scan summary")
         st.dataframe(summary,hide_index=True,use_container_width=True)
         stats = results.groupby("Prediction")[selected_features].agg(["mean","median","std","min","max"])
@@ -884,7 +927,7 @@ with page_content.container():
                 c2.download_button("Download CSV", data=export_csv(data),file_name=filename,mime="text/csv",key=f"report_{filename}",use_container_width=True)
         with st.expander("Monitoring Recommendations"):
             if ddos:
-                st.markdown("- Review predicted abnormal flows.\n- Correlate results with firewall and IDS logs.\n- Confirm suspicious activity before mitigation.")
+                st.markdown(f"- Review predicted abnormal {record_units}.\n- Correlate results with firewall and IDS logs.\n- Confirm suspicious activity before mitigation.")
             elif not total:
                 st.write("No model verdict is available. Inspect Traffic Tracking and obtain a compatible capture.")
             else:
@@ -932,20 +975,20 @@ with page_content.container():
             st.stop()
 
         view = filtered.assign(
-            **{"Input Type":filtered["file_name"].map(lambda n:Path(n).suffix.upper().lstrip(".") or "CSV"),"Selected Model":filtered["model_key"].map(MODEL_NAMES).fillna("Unknown model"),"Unclassified Flows":filtered["removed_count"]},
+            **{"Input Type":filtered["file_name"].map(lambda n:Path(n).suffix.upper().lstrip(".") or "CSV"),"Selected Model":filtered["model_key"].map(MODEL_NAMES).fillna("Unknown model"),"Unclassified Records":filtered["removed_count"]},
             **{"Scan ID": filtered["scan_id"].str[:12].str.upper(),
                "Anomaly Rate (%)": (100*filtered["ddos"]/filtered["total"].replace(0,np.nan)).round(2)}
         )
         view = view.rename(columns={"file_name":"Dataset","analyzed_time":"Analyzed Time",
-                                   "total":"Analyzed Flows","normal":"Normal","ddos":"Predicted Attack"})
-        st.dataframe(view[["Scan ID","Dataset","Selected Model","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted Attack","Anomaly Rate (%)"]],
+                                   "total":"Analyzed Records","normal":"Normal","ddos":"Predicted Attack"})
+        st.dataframe(view[["Scan ID","Dataset","Selected Model","Input Type","Analyzed Time","Analyzed Records","Unclassified Records","Normal","Predicted Attack","Anomaly Rate (%)"]],
                      hide_index=True,use_container_width=True)
         choices = filtered.set_index("scan_id").to_dict("index")
         selected = st.selectbox("Select a scan",list(choices),
                                 format_func=lambda sid:f"{sid[:12].upper()} | {choices[sid]['file_name']} | {choices[sid]['analyzed_time']}")
         entry = choices[selected]
         c1,c2,c3 = st.columns(3)
-        c1.metric("Analyzed Flows",f"{entry['total']:,}")
+        c1.metric("Analyzed Records",f"{entry['total']:,}")
         c2.metric("Normal",f"{entry['normal']:,}")
         c3.metric("Predicted Attack",f"{entry['ddos']:,}")
         col1,col2 = st.columns(2)

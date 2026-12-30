@@ -15,9 +15,13 @@ from pcap_processor import (
     extract_pcap, prepare_model_features,
 )
 
-DEFAULT_MODEL = "ospf"
-MODEL_NAMES = {"ospf": "OSPF Anomaly Detection", "ddos": "DDoS Anomaly Detection"}
-PREDICTION_NAMES = {"ospf": "OSPF Anomaly", "ddos": "DDoS Anomaly"}
+from ospf_direct import FEATURES as DIRECT_FEATURES, extract_ospf, prepare_ospf_features
+from train_ospf_direct import fit_from_features
+
+DEFAULT_MODEL = "ospf_direct"
+SELECTABLE_MODELS = ["ospf_direct", "ddos"]
+MODEL_NAMES = {"ospf_direct": "OSPF Anomaly Detection", "ddos": "DDoS Anomaly Detection", "ospf": "Legacy OSPF-associated TCP Detection"}
+PREDICTION_NAMES = {"ospf_direct": "OSPF Anomaly", "ospf": "OSPF-associated TCP Anomaly", "ddos": "DDoS Anomaly"}
 MODEL_FILES = {
     "ospf": ("Final_Random_Forest_Model.pkl", "Selected_Network_Features.pkl", "Model_Profile.json"),
     "ddos": ("DDoS_Random_Forest_Model.pkl", "DDoS_Selected_Network_Features.pkl", "DDoS_Model_Profile.json")
@@ -28,6 +32,13 @@ def input_types(key):
 
 def load_bundle(base_dir, key):
     base = Path(base_dir)
+    if key == "ospf_direct":
+        profile = json.loads((base / "OSPF_Direct_Model_Profile.json").read_text(encoding="utf-8"))
+        training = pd.read_csv(base / "OSPF_Direct_Training_Features.csv", float_precision="round_trip")
+        if profile.get("features") != DIRECT_FEATURES or profile.get("training_windows") != len(training):
+            raise ValueError("Direct OSPF training features and profile do not match.")
+        model = fit_from_features(training)
+        return model, list(DIRECT_FEATURES), profile
     model_file, features_file, profile_file = MODEL_FILES[key]
     model = joblib.load(base / model_file)
     features = list(joblib.load(base / features_file))
@@ -62,7 +73,7 @@ def prepare_upload(data_bytes, suffix, model_key, model_profile):
         raise ValueError("Unknown selected model.")
     capture_stats = None
     if suffix in (".pcap", ".pcapng"):
-        df, capture_stats = extract_pcap(data_bytes, model_key=model_key)
+        df, capture_stats = extract_ospf(data_bytes) if model_key == "ospf_direct" else extract_pcap(data_bytes, model_key=model_key)
         capture_stats["used_for_training"] = hashlib.sha256(data_bytes).hexdigest() in {
             item["capture_sha256"] for item in model_profile.get("training_capture_checks", [])
         }
@@ -76,7 +87,9 @@ def prepare_upload(data_bytes, suffix, model_key, model_profile):
     df = df.rename(columns={a:b for a,b in aliases.items() if a in df.columns and b not in df.columns})
     if df.columns.duplicated().any():
         raise ValueError("Duplicate column names after header cleanup.")
-    if model_key == "ddos":
+    if model_key == "ospf_direct":
+        clean = prepare_ospf_features(df)
+    elif model_key == "ddos":
         clean = prepare_cicids_features(df)
     else:
         derived = prepare_model_features(df)

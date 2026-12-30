@@ -1,0 +1,84 @@
+{
+  "model_status": "Provisional lab prototype; no independent test accuracy. Two capture conditions, not validated attack attribution.",
+  "dataset": "User-labelled normal and compromised OSPFv2 capture conditions",
+  "analysis_unit": "10-second observation window across observed routing traffic",
+  "label_mapping": {
+    "0": "Normal capture condition",
+    "1": "Anomalous (compromised capture condition)"
+  },
+  "features": [
+    "OSPF Packet Count",
+    "Unique Router Count",
+    "Hello Count",
+    "DBD Count",
+    "LS Request Count",
+    "LS Update Count",
+    "LS Ack Count",
+    "OSPF Bytes",
+    "OSPF Length Mean",
+    "OSPF Length Std",
+    "OSPF IAT Mean (s)",
+    "OSPF IAT Std (s)",
+    "Hello Neighbor Mean",
+    "Hello Neighbor Max",
+    "Advertised LSA Count",
+    "Unique Area Count",
+    "Hello Interval Mean (s)",
+    "Dead Interval Mean (s)",
+    "Hello Interval Changes",
+    "Dead Interval Changes",
+    "Hello Neighbor Set Changes",
+    "Router LSA Count",
+    "Network LSA Count",
+    "Unique LSA Count",
+    "LSA Sequence Changes",
+    "LSA Sequence Decreases",
+    "LSA Body Changes",
+    "Same Sequence Body Changes",
+    "Router LSA Metric Mean",
+    "Router LSA Metric Changes"
+  ],
+  "feature_count": 30,
+  "window_seconds": 10,
+  "training_capture_checks": [
+    {
+      "file_name": "ospf_normal(1).pcap",
+      "capture_sha256": "b35af0bd95094449ea8e84cdae0462fce41849357f9ba8babaf091520280df6a",
+      "label": 0,
+      "eligible_windows": 6,
+      "observed_windows": 7,
+      "packets": 32
+    },
+    {
+      "file_name": "ospf_attack1.pcap",
+      "capture_sha256": "0559866a0c048e7065c59769d2a1cc7446a0c358273a1866b87af2e713fd7917",
+      "label": 1,
+      "eligible_windows": 8,
+      "observed_windows": 9,
+      "packets": 103
+    }
+  ],
+  "training_windows": 14,
+  "independent_test_performed": false,
+  "scikit_learn_version_training": "1.8.0",
+  "parameters": {
+    "n_estimators": 100,
+    "max_depth": 4,
+    "min_samples_leaf": 1,
+    "class_weight": "balanced",
+    "random_state": 42,
+    "n_jobs": 1
+  },
+  "input_contract": "IPv4 OSPFv2 PCAP/PCAPNG, or CSV of extracted complete 10-second windows. No TCP flags, router IDs or addresses as model features. Model is fit from aggregate numeric training features when loaded to avoid cross-version pickle incompatibility.",
+  "limitation": "A legitimate second router or normal adjacency establishment may also trigger the model. Unseen topology and normal convergence have not been independently validated. Direct route-table changes are not available from these PCAPs; LSA changes alone do not establish hijacking.",
+  "same_lab_holdout": {
+    "capture": "ospf_attack2(1).pcap",
+    "capture_sha256": "24ce9263f3df71a7d6c53f7c82a16102dbca3857c91ae3ca27d69bffc683bfb0",
+    "observed_windows": 9,
+    "eligible_windows": 8,
+    "predicted_anomalous_windows": 8,
+    "predicted_normal_windows": 0,
+    "positive_window_detection_rate": 1.0,
+    "limitation": "Only a compromised-condition same-lab capture was tested. Not independent generalization, overall accuracy, precision, specificity, or individual attack attribution."
+  }
+}
