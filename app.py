@@ -684,12 +684,7 @@ with page_content.container():
                 c1.metric("Captured Packets",f"{cap['packets_total']:,}")
                 c2.metric("Parsed OSPF Packets" if direct_ospf else "Tracked IP Packets",f"{cap['packets_tracked']:,}")
                 c3.metric("Skipped Packets",f"{cap['packets_skipped']:,}")
-                if model_key == "ddos":
-                    st.warning("PCAP-based DDoS predictions are experimental. The 15 CICIDS2017 features are reconstructed for eligible IPv4 TCP/UDP flows; accuracy on raw captures has not been validated.")
-                elif direct_ospf:
-                    st.caption("Direct OSPFv2 features include message counts, Hello/Dead intervals, neighbour changes, LSA sequence/body changes and Router-LSA base metrics. Partial or malformed windows do not receive a verdict.")
-                else:
-                    st.caption("Legacy OSPF-associated anomalies are inferred from IPv4 TCP flows.")
+
                 if clean.empty:
                     st.info(f"No {record_units} qualify for classification. Analyse traffic to view tracking-only results.")
                 st.download_button(f"Download Extracted {record_unit.title()} CSV",data=export_csv(df),file_name="Extracted_OSPF_Windows.csv" if direct_ospf else "Extracted_Network_Flows.csv",mime="text/csv")
