@@ -45,5 +45,5 @@
     "verbose": 0,
     "warm_start": false
   },
-  "input_contract": "CICFlowMeter-compatible CSV only. Do not use the OSPF PCAP extractor."
+  "input_contract": "CICFlowMeter-compatible CSV or experimental PCAP/PCAPNG reconstruction of the 15 features (IPv4 TCP/UDP). Raw-capture feature parity and accuracy have not been independently validated."
 }

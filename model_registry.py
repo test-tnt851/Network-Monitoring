@@ -1,33 +1,30 @@
 """Independent, versioned model contracts for ThreatLens.
 
-Do not pass the OSPF PCAP extractor's output to the CICIDS2017 model:
-the packet and flow feature definitions are different.
+The OSPF and CICIDS2017 models have separate feature definitions.
+Raw DDoS captures use the experimental CICIDS-style reconstruction.
 """
 from pathlib import Path
 import json
+import io
+import hashlib
 import joblib
 import numpy as np
 import pandas as pd
-from pcap_processor import extract_pcap, prepare_model_features, FEATURES as PCAP_FEATURES
+from pcap_processor import (
+    FEATURES as PCAP_FEATURES, CICIDS_FEATURES, MAX_CAPTURE_BYTES,
+    extract_pcap, prepare_model_features,
+)
 
-CICIDS_FEATURES = [
-    "Flow Duration", "Total Fwd Packets", "Total Backward Packets",
-    "Total Length of Fwd Packets", "Total Length of Bwd Packets",
-    "Flow Bytes/s", "Flow Packets/s", "Packet Length Mean", "Packet Length Std",
-    "Max Packet Length", "Min Packet Length", "Flow IAT Mean", "Flow IAT Std",
-    "Fwd Packet Length Mean", "Bwd Packet Length Mean",
-]
 DEFAULT_MODEL = "ospf"
-MODEL_NAMES = {"ospf": "OSPF route-hijacking anomaly detection",
-               "ddos": "DDoS detection (CICIDS2017)"}
-PREDICTION_NAMES = {"ospf": "OSPF-associated anomaly", "ddos": "Predicted DDoS"}
+MODEL_NAMES = {"ospf": "OSPF Anomaly Detection", "ddos": "DDoS Anomaly Detection"}
+PREDICTION_NAMES = {"ospf": "OSPF Anomaly", "ddos": "DDoS Anomaly"}
 MODEL_FILES = {
     "ospf": ("Final_Random_Forest_Model.pkl", "Selected_Network_Features.pkl", "Model_Profile.json"),
     "ddos": ("DDoS_Random_Forest_Model.pkl", "DDoS_Selected_Network_Features.pkl", "DDoS_Model_Profile.json")
 }
 
 def input_types(key):
-    return ["csv"] if key == "ddos" else ["pcap", "pcapng", "csv"]
+    return ["csv", "pcap", "pcapng"]
 
 def load_bundle(base_dir, key):
     base = Path(base_dir)
@@ -56,3 +53,37 @@ def prepare_cicids_features(df):
 
 def predicted_category(predictions, model_key):
     return np.where(np.asarray(predictions) == 0,"Normal",PREDICTION_NAMES[model_key])
+
+def prepare_upload(data_bytes, suffix, model_key, model_profile):
+    """Validate an upload and return raw/tracking flows, model input, capture info."""
+    if len(data_bytes) > MAX_CAPTURE_BYTES:
+        raise ValueError("The file exceeds the 200 MB upload limit.")
+    if model_key not in MODEL_NAMES:
+        raise ValueError("Unknown selected model.")
+    capture_stats = None
+    if suffix in (".pcap", ".pcapng"):
+        df, capture_stats = extract_pcap(data_bytes, model_key=model_key)
+        capture_stats["used_for_training"] = hashlib.sha256(data_bytes).hexdigest() in {
+            item["capture_sha256"] for item in model_profile.get("training_capture_checks", [])
+        }
+    elif suffix == ".csv":
+        df = pd.read_csv(io.BytesIO(data_bytes))
+    else:
+        raise ValueError("Unsupported file format.")
+    df.columns = df.columns.str.strip()
+    aliases = {"Src IP":"Source IP", "Dst IP":"Destination IP",
+               "Src Port":"Source Port", "Dst Port":"Destination Port"}
+    df = df.rename(columns={a:b for a,b in aliases.items() if a in df.columns and b not in df.columns})
+    if df.columns.duplicated().any():
+        raise ValueError("Duplicate column names after header cleanup.")
+    if model_key == "ddos":
+        clean = prepare_cicids_features(df)
+    else:
+        derived = prepare_model_features(df)
+        clean = derived.dropna().copy()
+        for feature in PCAP_FEATURES:
+            if feature not in df.columns or feature in PCAP_FEATURES[-3:]:
+                df[feature] = derived[feature]
+    if clean.empty and capture_stats is None:
+        raise ValueError("No valid network flows available.")
+    return df, clean, capture_stats

@@ -24,6 +24,14 @@ DERIVED_FEATURES = [
     "SYN Flag Ratio", "Backward-to-Forward Packet Ratio", "ACK Flag Ratio",
 ]
 FEATURES = BASE_FEATURES + DERIVED_FEATURES
+# The independent CICIDS2017 model contract (original training column order).
+CICIDS_FEATURES = [
+    "Flow Duration", "Total Fwd Packets", "Total Backward Packets",
+    "Total Length of Fwd Packets", "Total Length of Bwd Packets",
+    "Flow Bytes/s", "Flow Packets/s", "Packet Length Mean", "Packet Length Std",
+    "Max Packet Length", "Min Packet Length", "Flow IAT Mean", "Flow IAT Std",
+    "Fwd Packet Length Mean", "Bwd Packet Length Mean",
+]
 
 
 def prepare_model_features(df):
@@ -58,9 +66,10 @@ TRACK_COLUMNS = [
     "Destination Port", "Protocol", "Packet Count", "Payload Bytes",
     "Wire Bytes", "SYN Packets", "SYN-ACK Packets", "RST Packets", "Flow Duration", "Extraction Note",
 ]
-MAX_CAPTURE_BYTES = 50 * 1024 * 1024
-MAX_PACKETS = 200_000
-MAX_FLOWS = 30_000
+MAX_CAPTURE_BYTES = 200 * 1024 * 1024
+# Separate resource guards for very dense captures on Streamlit Cloud.
+MAX_PACKETS = 1_000_000
+MAX_FLOWS = 50_000
 FLOW_TIMEOUT_US = 120_000_000
 MYT = timezone(timedelta(hours=8))
 MAGICS = {b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1",
@@ -116,11 +125,10 @@ class Flow:
             self.fins.add(forward)
         return bool(flags & 4 or len(self.fins) == 2)
 
-    def row(self):
+    def tracking_row(self):
         duration = self.last - self.first
         n = len(self.times)
-        r = dict.fromkeys(FEATURES, float("nan"))
-        r.update({
+        return {
             "Timestamp": stamp(self.first), "End Timestamp": stamp(self.last),
             "Source IP": self.src, "Source Port": self.sport,
             "Destination IP": self.dst, "Destination Port": self.dport,
@@ -129,7 +137,12 @@ class Flow:
             "Wire Bytes": self.wire_bytes, "SYN Packets":self.syn_count,
             "SYN-ACK Packets":self.synack_count, "RST Packets":self.rst_count, "Flow Duration": duration,
             "Extraction Note": self.note,
-        })
+        }
+    def row(self):
+        duration = self.last - self.first
+        n = len(self.times)
+        r = dict.fromkeys(FEATURES, float("nan"))
+        r.update(self.tracking_row())
         if not self.eligible:
             return r
         if self.proto != 6:
@@ -158,6 +171,63 @@ class Flow:
             "Flow IAT Mean": statistics.mean(iats),
             "Flow IAT Std": statistics.stdev(iats) if len(iats)>1 else 0.0,
             "Extraction Note": "Eligible for experimental model prediction",
+        })
+        return r
+
+
+@dataclass
+class CicidsFlow(Flow):
+    """Experimental raw-capture reconstruction of the 15 legacy CICIDS features.
+
+    Separate from OSPF inference. Uses payload lengths, microsecond timestamps,
+    first-observed direction, legacy single-FIN termination, and the original
+    CICFlowMeter's duplicated first-packet sample for aggregate length statistics.
+    Exact equivalence to the 2017 exporter has not been established.
+    """
+    def add(self, ts, size, wire, src, sport, flags):
+        super().add(ts, size, wire, src, sport, flags)
+        # Original CICIDS2017 flow termination differs from the OSPF pipeline.
+        # RST alone was not a flow terminator in the original exporter.
+        return self.proto == 6 and bool(flags & 1)
+
+    def row(self):
+        r = dict.fromkeys(CICIDS_FEATURES, float("nan"))
+        r.update(self.tracking_row())
+        n = len(self.times)
+        if not self.eligible or self.proto not in (6, 17):
+            return r
+        duration = self.times[-1] - self.times[0]
+        if n < 2 or duration <= 0:
+            r["Extraction Note"] = "Single packet / zero-duration flow"
+            return r
+        if len(self.lengths) != n:
+            r["Extraction Note"] = "Missing or malformed transport header"
+            return r
+        iats = [b-a for a,b in zip(self.times, self.times[1:])]
+        if any(iat < 0 for iat in iats):
+            r["Extraction Note"] = "Out-of-order flow timestamps (tracking only)"
+            return r
+        fbytes, bbytes = sum(self.forward), sum(self.backward)
+        # Original BasicFlow.firstPacket() counted the first payload length
+        # twice in aggregate length statistics, but not in packet or byte totals.
+        lengths = [self.lengths[0], *self.lengths]
+        r.update({
+            "Flow Duration": duration,
+            "Total Fwd Packets": len(self.forward),
+            "Total Backward Packets": len(self.backward),
+            "Total Length of Fwd Packets": fbytes,
+            "Total Length of Bwd Packets": bbytes,
+            "Flow Bytes/s": (fbytes+bbytes)*1_000_000/duration,
+            "Flow Packets/s": n*1_000_000/duration,
+            "Packet Length Mean": statistics.mean(lengths),
+            "Packet Length Std": statistics.stdev(lengths),
+            "Max Packet Length": max(lengths),
+            "Min Packet Length": min(lengths),
+            "Flow IAT Mean": statistics.mean(iats),
+            "Flow IAT Std": statistics.stdev(iats) if len(iats)>1 else 0.0,
+            "Fwd Packet Length Mean": statistics.mean(self.forward) if self.forward else 0.0,
+            "Bwd Packet Length Mean": statistics.mean(self.backward) if self.backward else 0.0,
+            "Extraction Note": "Eligible for experimental DDoS prediction",
         })
         return r
 
@@ -320,10 +390,13 @@ def packet_info(frame, link, wire):
     return src,sport,dst,dport,proto,size,eligible,note,flags
 
 
-def extract_pcap(data: bytes):
-    """Return (flow DataFrame, capture summary). Includes tracking-only flows."""
+def extract_pcap(data: bytes, model_key="ospf"):
+    """Return model-specific flow DataFrame and capture summary, with tracking."""
+    if model_key not in ("ospf", "ddos"):
+        raise ValueError("Unknown model feature pipeline.")
+    flow_type = CicidsFlow if model_key == "ddos" else Flow
     if len(data) > MAX_CAPTURE_BYTES:
-        raise ValueError("Capture exceeds the 50 MiB processing limit. Split it into smaller files.")
+        raise ValueError("Capture exceeds the 200 MB processing limit. Split it into smaller files.")
     if data[:4] not in MAGICS:
         raise ValueError("Not a supported PCAP or PCAPNG file.")
     active = {}
@@ -337,12 +410,12 @@ def extract_pcap(data: bytes):
     def finish(key):
         completed.append(active.pop(key))
         if len(completed) + len(active) > MAX_FLOWS:
-            raise ValueError("Capture exceeds the 30,000-flow limit. Split it into smaller files.")
+            raise ValueError(f"Capture exceeds the {MAX_FLOWS:,}-flow processing limit. Split it into smaller files.")
 
     for ts, link, frame, wire in capture_packets(data):
         counts["packets_total"] += 1
         if counts["packets_total"] > MAX_PACKETS:
-            raise ValueError("Capture exceeds the 200,000-packet limit. Split it into smaller files.")
+            raise ValueError(f"Capture exceeds the {MAX_PACKETS:,}-packet processing limit. Split it into smaller files.")
         try:
             stamp(ts)  # Validate range.
         except (ValueError, OverflowError, OSError, ArithmeticError):
@@ -370,21 +443,23 @@ def extract_pcap(data: bytes):
             old = None
         if old is None:
             if len(completed) + len(active) >= MAX_FLOWS:
-                raise ValueError("Capture exceeds the 30,000-flow limit. Split it into smaller files.")
-            old = active[key] = Flow(src, sp, dst, dp, proto, ts, ts, eligible, note)
+                raise ValueError(f"Capture exceeds the {MAX_FLOWS:,}-flow processing limit. Split it into smaller files.")
+            old = active[key] = flow_type(src, sp, dst, dp, proto, ts, ts, eligible, note)
         if old.add(ts, size, wire, src, sp, flags):
             finish(key)
     completed.extend(active.values())
     if not completed:
         raise ValueError("No trackable IP packets were found in this capture.")
     df = pd.DataFrame([f.row() for f in sorted(completed, key=lambda f: f.first)])
-    durations = df["Flow Duration"].copy()
-    df[FEATURES] = prepare_model_features(df)
-    df["Flow Duration"] = durations
-    # Classification remains limited to eligible IPv4 TCP flows.
-    # Drop unsupported/undefined feature rows for model inference, but keep tracking.
-    eligible_count = int(df[FEATURES].notna().all(axis=1).sum())
+    if model_key == "ospf":
+        durations = df["Flow Duration"].copy()
+        df[FEATURES] = prepare_model_features(df)
+        df["Flow Duration"] = durations
+        eligible_count = int(df[FEATURES].notna().all(axis=1).sum())
+    else:
+        eligible_count = int(df[CICIDS_FEATURES].notna().all(axis=1).sum())
     summary = {
+        "feature_pipeline": model_key,
         "packets_total": counts["packets_total"], "packets_tracked": counts["packets_tracked"],
         "packets_skipped": counts["packets_skipped"], "truncated_packets": truncated,
         "out_of_order_packets": out_of_order, "flows_extracted": len(df),
