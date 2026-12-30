@@ -15,10 +15,9 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from pcap_processor import extract_pcap, prepare_model_features, FEATURES as PCAP_FEATURES
 from traffic_tracking import build_tracking, endpoint_table, render_tracking
 from model_registry import (DEFAULT_MODEL, MODEL_NAMES, PREDICTION_NAMES, load_bundle, input_types,
-                            prepare_cicids_features, predicted_category)
+                            prepare_upload, predicted_category)
 
 st.set_page_config(
     page_title="ThreatLens | Intelligent Network Traffic Analyser",
@@ -31,7 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.5"
+APP_VERSION = "2.6"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -227,10 +226,10 @@ def load_scan(scan_id):
     required = {"Flow ID", "Prediction", "Confidence (%)", *features}
     if not required.issubset(results.columns):
         raise ValueError("Saved results do not match the required features.")
-    if "Detection Model" not in results:
-        results["Detection Model"] = MODEL_NAMES[model_key]
-    if "Predicted Category" not in results:
-        results["Predicted Category"] = np.where(results["Prediction"].eq("Normal"), "Normal", PREDICTION_NAMES[model_key])
+    # Normalize earlier saved scans to the current display names.
+    results = results.drop(columns=["Detection Model"], errors="ignore")
+    results["Selected Model"] = MODEL_NAMES[model_key]
+    results["Predicted Category"] = np.where(results["Prediction"].eq("Normal"), "Normal", PREDICTION_NAMES[model_key])
     total, normal, ddos, _ = statistics(results)
     if (total, normal, ddos) != (metadata["total"], metadata["normal"], metadata["ddos"]):
         raise ValueError("Saved results do not match the scan summary.")
@@ -353,26 +352,28 @@ else:
 
 if page == "New Scan":
     choice = st.radio(
-        "Detection model", list(MODEL_NAMES), format_func=MODEL_NAMES.get,
+        "Selected Model", list(MODEL_NAMES), format_func=MODEL_NAMES.get,
         index=list(MODEL_NAMES).index(model_key), horizontal=True,
         key=f"model_choice_{st.session_state.upload_version}",
-        help="Each model uses its own feature pipeline; predictions are never merged."
+        help="Choose one of the two independent Random Forest models."
     )
     if choice != model_key:
         reset_current("New Scan", model_key=choice)
         st.rerun()
     if model_key == "ddos":
-        st.info("Upload CICIDS2017/CICFlowMeter-compatible flow CSV. The DDoS model requires its original 15 features; raw PCAP is not supported in this mode.")
+        st.caption("Analyse network traffic for potential DDoS anomalies.")
     else:
-        st.info("Upload PCAP/PCAPNG or compatible TCP flow CSV. This model flags traffic anomalies associated with the OSPF lab scenario, not OSPF control packets directly.")
+        st.caption("Analyse traffic anomalies associated with the OSPF lab scenario.")
 elif st.session_state.results is not None and page != "Scan History":
-    st.caption(f"Detection model: {MODEL_NAMES[model_key]}")
+    st.caption(f"Selected Model: {MODEL_NAMES[model_key]}")
+    if model_key == "ddos" and st.session_state.capture_stats is not None:
+        st.caption("PCAP-based DDoS predictions are experimental; accuracy on raw captures has not been validated.")
 
 try:
     model, selected_features, model_profile = load_model(model_key)
 except Exception as exc:
     st.error(f"Unable to load {MODEL_NAMES[model_key]}: {exc}")
-    if st.button("Return to OSPF detection", key="recover_model"):
+    if st.button("Return to OSPF Anomaly Detection", key="recover_model"):
         reset_current("New Scan", model_key=DEFAULT_MODEL)
         st.rerun()
     st.stop()
@@ -585,7 +586,7 @@ def render_detection_records():
     filtered = filtered.sort_values("Flow ID" if sort=="Original Flow Order" else "Confidence (%)",
                                     ascending=sort!="Highest Confidence")
     st.metric("Matching Network Flows",f"{len(filtered):,}")
-    priority = ["Flow ID","Prediction","Predicted Category","Detection Model","Confidence (%)","Timestamp","Source IP","Source Port","Destination IP","Destination Port","Protocol"]
+    priority = ["Flow ID","Prediction","Predicted Category","Selected Model","Confidence (%)","Timestamp","Source IP","Source Port","Destination IP","Destination Port","Protocol"]
     order = [c for c in priority if c in filtered] + [c for c in filtered if c not in priority]
     filtered = filtered[order]
     with st.expander("Displayed columns"):
@@ -605,7 +606,7 @@ with page_content.container():
         if st.session_state.results is None:
             with st.container(border=True):
                 st.subheader("Analyse network traffic")
-                st.write("Choose the OSPF anomaly model for PCAP or compatible flow CSV, or the CICIDS2017 DDoS model for benchmark-compatible flow CSV.")
+                st.write("Select an anomaly detection model and upload a CSV, PCAP or PCAPNG file.")
                 c1, c2, _ = st.columns([1,1,1])
                 c1.button("Start new scan", type="primary", icon=":material/upload_file:", on_click=change_page,args=("New Scan",),use_container_width=True)
                 c2.button("Open scan history", icon=":material/history:", on_click=change_page,args=("Scan History",),use_container_width=True)
@@ -636,7 +637,11 @@ with page_content.container():
         if uploaded is not None:
             data_bytes = uploaded.getvalue()
             suffix = Path(uploaded.name).suffix.lower()
-            file_id = hashlib.sha256(model_key.encode()+uploaded.name.encode()+data_bytes).hexdigest()
+            file_hash = hashlib.sha256()
+            file_hash.update(model_key.encode())
+            file_hash.update(uploaded.name.encode())
+            file_hash.update(data_bytes)
+            file_id = file_hash.hexdigest()
             if st.session_state.file_id != file_id:
                 for key in ["file_id","file_name","dataset","clean_data","results","prediction_time",
                             "analyzed_time","removed_count","original_count","active_scan_id","history_error","tracking","capture_stats","history_saved_requested"]:
@@ -644,38 +649,10 @@ with page_content.container():
                 for filter_key in ["record_class","record_flow_id","record_port","record_Source IP","record_Destination IP","record_columns","tracking_status"]:
                     st.session_state.pop(filter_key,None)
                 try:
-                    if len(data_bytes) > 50 * 1024 * 1024:
-                        raise ValueError("The file exceeds the 50 MiB upload limit.")
                     with st.spinner("Validating dataset..."):
-                        capture_stats = None
-                        if suffix in (".pcap",".pcapng"):
-                            if model_key != "ospf":
-                                raise ValueError("Raw PCAP is only supported by OSPF mode; use CICIDS-compatible CSV for DDoS.")
-                            if list(selected_features) != PCAP_FEATURES:
-                                raise ValueError("PCAP extractor does not match the trained feature list.")
-                            df, capture_stats = extract_pcap(data_bytes)
-                            capture_stats["used_for_training"] = hashlib.sha256(data_bytes).hexdigest() in {
-                                item["capture_sha256"] for item in model_profile["training_capture_checks"]}
-                        elif suffix == ".csv":
-                            df = pd.read_csv(io.BytesIO(data_bytes))
-                        else:
-                            raise ValueError("Unsupported file format.")
-                        df.columns = df.columns.str.strip()
-                        aliases = {"Src IP":"Source IP","Dst IP":"Destination IP",
-                                   "Src Port":"Source Port","Dst Port":"Destination Port"}
-                        df = df.rename(columns={a:b for a,b in aliases.items() if a in df.columns and b not in df.columns})
-                        if df.columns.duplicated().any():
-                            raise ValueError("Duplicate column names after header cleanup.")
-                        if model_key == "ddos":
-                            clean = prepare_cicids_features(df)
-                        else:
-                            derived = prepare_model_features(df)
-                            clean = derived.dropna().copy()
-                            for feature in selected_features:
-                                if feature not in df.columns or feature in PCAP_FEATURES[-3:]:
-                                    df[feature] = derived[feature]
-                        if clean.empty and capture_stats is None:
-                            raise ValueError("No valid network flows available.")
+                        df, clean, capture_stats = prepare_upload(data_bytes, suffix, model_key, model_profile)
+                        if list(clean.columns) != list(selected_features):
+                            raise ValueError("Extracted features do not match the selected model.")
                         st.session_state.update(
                             file_id=file_id, file_name=uploaded.name, dataset=df, capture_stats=capture_stats,
                             clean_data=clean, original_count=len(df), removed_count=len(df)-len(clean)
@@ -700,7 +677,10 @@ with page_content.container():
                 c1.metric("Captured Packets",f"{cap['packets_total']:,}")
                 c2.metric("Tracked IP Packets",f"{cap['packets_tracked']:,}")
                 c3.metric("Skipped Packets",f"{cap['packets_skipped']:,}")
-                st.caption("Model inference is limited to eligible IPv4 TCP flows. Other flows are tracked without a verdict.")
+                if model_key == "ddos":
+                    st.warning("PCAP-based DDoS predictions are experimental. The 15 CICIDS2017 features are reconstructed for eligible IPv4 TCP/UDP flows; accuracy on raw captures has not been validated.")
+                else:
+                    st.caption("OSPF-associated anomalies are inferred from eligible IPv4 TCP flows, not OSPF control packets directly. Other flows are tracked without a verdict.")
                 if clean.empty:
                     st.info("No flows qualify for classification. Analyse traffic to view tracking-only results.")
                 st.download_button("Download Extracted Flow CSV",data=export_csv(df),file_name="Extracted_Network_Flows.csv",mime="text/csv")
@@ -737,7 +717,7 @@ with page_content.container():
                         results.insert(0, "Flow ID", clean.index+1)
                         results["Prediction"] = np.where(predictions == 0,"Normal","Attack")
                         results["Predicted Category"] = predicted_category(predictions, model_key)
-                        results["Detection Model"] = MODEL_NAMES[model_key]
+                        results["Selected Model"] = MODEL_NAMES[model_key]
                         results["Confidence (%)"] = (np.max(probabilities, axis=1)*100).round(2)
                         for column in ["Destination Port","Source IP","Source Port","Destination IP","Protocol","Timestamp","End Timestamp","Packet Count","Payload Bytes","Wire Bytes","SYN Packets","SYN-ACK Packets","RST Packets","Extraction Note"]:
                             if column in df.columns and column not in results.columns:
@@ -871,9 +851,11 @@ with page_content.container():
             require_results()
         total,normal,ddos,rate = statistics(results)
         elapsed = st.session_state.prediction_time or 0
-        summary = pd.DataFrame({"Metric":["Detection Model","Dataset","Analyzed Time","Total Analyzed Flows","Normal Flows","Predicted Attack Flows","Anomaly Rate (%)","Removed Invalid Flows","Prediction Time (s)","Prediction Throughput (flows/s)","Average Time per Flow (ms)"],
+        summary = pd.DataFrame({"Metric":["Selected Model","Dataset","Analyzed Time","Total Analyzed Flows","Normal Flows","Predicted Attack Flows","Anomaly Rate (%)","Removed Invalid Flows","Prediction Time (s)","Prediction Throughput (flows/s)","Average Time per Flow (ms)"],
                                 "Value":[MODEL_NAMES[model_key],str(st.session_state.file_name),str(st.session_state.analyzed_time),str(total),str(normal),str(ddos),f"{rate:.4f}" if total else "N/A",str(st.session_state.removed_count),f"{elapsed:.6f}",f"{total/elapsed:.2f}" if elapsed else "N/A",f"{elapsed/total*1000:.6f}" if total else "N/A"]})
         capture=st.session_state.capture_stats
+        if capture and model_key == "ddos":
+            summary=pd.concat([summary,pd.DataFrame({"Metric":["Raw Capture Validation"],"Value":["Experimental CICIDS-style feature reconstruction; detection accuracy unvalidated on raw captures"]})],ignore_index=True)
         if capture:
             summary=pd.concat([summary,pd.DataFrame({"Metric":["Capture Packets","Tracked IP Packets","Skipped Packets","Tracking-only Flows","Capture Start (MYT)","Capture End (MYT)","Truncated Packets","Out-of-order Packets"],
                 "Value":[str(capture["packets_total"]),str(capture["packets_tracked"]),str(capture["packets_skipped"]),str(st.session_state.removed_count),capture["capture_start"],capture["capture_end"],str(capture["truncated_packets"]),str(capture["out_of_order_packets"])]})],ignore_index=True)
@@ -950,13 +932,13 @@ with page_content.container():
             st.stop()
 
         view = filtered.assign(
-            **{"Input Type":filtered["file_name"].map(lambda n:Path(n).suffix.upper().lstrip(".") or "CSV"),"Detection Model":filtered["model_key"].map(MODEL_NAMES).fillna("Unknown model"),"Unclassified Flows":filtered["removed_count"]},
+            **{"Input Type":filtered["file_name"].map(lambda n:Path(n).suffix.upper().lstrip(".") or "CSV"),"Selected Model":filtered["model_key"].map(MODEL_NAMES).fillna("Unknown model"),"Unclassified Flows":filtered["removed_count"]},
             **{"Scan ID": filtered["scan_id"].str[:12].str.upper(),
                "Anomaly Rate (%)": (100*filtered["ddos"]/filtered["total"].replace(0,np.nan)).round(2)}
         )
         view = view.rename(columns={"file_name":"Dataset","analyzed_time":"Analyzed Time",
                                    "total":"Analyzed Flows","normal":"Normal","ddos":"Predicted Attack"})
-        st.dataframe(view[["Scan ID","Dataset","Detection Model","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted Attack","Anomaly Rate (%)"]],
+        st.dataframe(view[["Scan ID","Dataset","Selected Model","Input Type","Analyzed Time","Analyzed Flows","Unclassified Flows","Normal","Predicted Attack","Anomaly Rate (%)"]],
                      hide_index=True,use_container_width=True)
         choices = filtered.set_index("scan_id").to_dict("index")
         selected = st.selectbox("Select a scan",list(choices),
