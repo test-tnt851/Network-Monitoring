@@ -481,7 +481,6 @@ def show_endpoints(results):
             st.subheader("Observed OSPF routing activity")
             cols=[c for c in ["Timestamp","Router IDs","Router Source IPs","OSPF Packet Count","Hello Count","DBD Count","LS Request Count","LS Update Count","LS Ack Count","Prediction"] if c in results]
             st.dataframe(results[cols],hide_index=True,use_container_width=True)
-            st.caption("Router identities are observed metadata only. The model classifies entire observation windows, not individual routers.")
         return
     suspects = results[results["Prediction"].eq("Attack")]
     if suspects.empty or not any(c in suspects for c in ["Source IP","Destination IP"]):
@@ -792,7 +791,6 @@ with page_content.container():
             st.plotly_chart(fig,use_container_width=True)
             st.subheader("Descriptive Statistics")
             st.dataframe(stats.round(4),hide_index=True,use_container_width=True)
-            st.caption(f"Box plots and histograms use up to 20,000 sampled {record_units}; statistics use all valid {record_units}.")
         with tab2:
             if direct_ospf:
                 message_cols=["Hello Count","DBD Count","LS Request Count","LS Update Count","LS Ack Count"]
@@ -803,7 +801,6 @@ with page_content.container():
                 changes=["LSA Sequence Changes","LSA Body Changes","Same Sequence Body Changes","Router LSA Metric Changes","Hello Interval Changes","Dead Interval Changes","Hello Neighbor Set Changes"]
                 st.subheader("Observed control-plane changes")
                 st.dataframe(results[[c for c in ["Timestamp","Router IDs",*changes,"Prediction"] if c in results]],hide_index=True,use_container_width=True)
-                st.caption("Changes are measured against earlier observations within the same capture. Legitimate convergence and topology changes can also change these fields.")
             elif "Destination Port" not in results:
                 st.info("No destination port information is available.")
             else:
