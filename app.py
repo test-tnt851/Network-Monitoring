@@ -363,10 +363,7 @@ if page == "New Scan":
     if choice != model_key:
         reset_current("New Scan", model_key=choice)
         st.rerun()
-    if model_key == "ddos":
-        st.caption("Analyse network traffic for potential DDoS anomalies.")
-    else:
-        st.caption("Analyse IPv4 OSPFv2 routing messages in 10-second observation windows.")
+  
 elif st.session_state.results is not None and page != "Scan History":
     st.caption(f"Selected Model: {MODEL_NAMES[model_key]}")
     if model_key == "ddos" and st.session_state.capture_stats is not None:
