@@ -690,11 +690,11 @@ with page_content.container():
                 st.download_button(f"Download Extracted {record_unit.title()} CSV",data=export_csv(df),file_name="Extracted_OSPF_Windows.csv" if direct_ospf else "Extracted_Network_Flows.csv",mime="text/csv")
             if st.session_state.capture_stats is None:
                 if model_key == "ddos":
-                    st.caption("Use the original CICIDS2017 feature definitions and units. Existing ground-truth Label columns are not used as inputs. A training-set CSV is a demonstration, not independent validation.")
+                    st.caption("")
                 elif direct_ospf:
-                    st.caption("CSV must contain the same 30 direct OSPF features from complete 10-second windows. Do not upload old TCP feature CSVs.")
+                    st.caption("")
                 else:
-                    st.caption("Legacy TCP CSV requires consistent OSPF-associated model feature units and flag definitions.")
+                    st.caption("")
             with st.expander("Dataset Preview"):
                 st.dataframe(df.head(10), hide_index=True, use_container_width=True)
             with st.expander("Selected Network Features"):
@@ -799,7 +799,7 @@ with page_content.container():
                 message_totals=results.groupby("Prediction")[message_cols].sum().reset_index().melt(id_vars="Prediction",var_name="Message Type",value_name="Packet Count")
                 fig=px.bar(message_totals,x="Message Type",y="Packet Count",color="Prediction",color_discrete_map=COLORS,barmode="group")
                 st.plotly_chart(fig,use_container_width=True)
-                st.caption("Counts of decoded OSPF messages in classified observation windows, not individual attacker packets.")
+                
                 changes=["LSA Sequence Changes","LSA Body Changes","Same Sequence Body Changes","Router LSA Metric Changes","Hello Interval Changes","Dead Interval Changes","Hello Neighbor Set Changes"]
                 st.subheader("Observed control-plane changes")
                 st.dataframe(results[[c for c in ["Timestamp","Router IDs",*changes,"Prediction"] if c in results]],hide_index=True,use_container_width=True)
@@ -823,7 +823,7 @@ with page_content.container():
                     fig.update_xaxes(type="category")
                     st.plotly_chart(fig,use_container_width=True)
                     st.dataframe(top,hide_index=True,use_container_width=True)
-                    st.caption("Attack rates use all valid flows for each displayed port. Port numbers alone do not establish the application or confirm an incident.")
+                    
         with tab3:
             threshold = st.slider("Low Confidence Threshold (%)",50,100,80)
             low = results[results["Confidence (%)"] < threshold]
@@ -836,7 +836,7 @@ with page_content.container():
             st.plotly_chart(fig,use_container_width=True)
             with st.expander("Inspect Low Confidence Records"):
                 st.dataframe(low[["Flow ID","Prediction","Confidence (%)"]].head(500),hide_index=True,use_container_width=True)
-            st.caption("The histogram uses up to 20,000 sampled flows. Model confidence is not guaranteed correctness.")
+            
         with tab4:
             category = st.selectbox("Traffic Classification",["All Traffic","Normal","Attack"],key="correlation_filter")
             data = results if category == "All Traffic" else results[results["Prediction"].eq(category)]
@@ -846,14 +846,14 @@ with page_content.container():
                 fig = px.imshow(data[selected_features].corr(),color_continuous_scale="RdBu_r",zmin=-1,zmax=1,aspect="auto")
                 fig.update_layout(height=650)
                 st.plotly_chart(fig,use_container_width=True)
-                st.caption("Pearson correlation describes linear relationships, not causation.")
+              
 
         with tab5:
             st.subheader("Random Forest feature importance")
             importance = pd.DataFrame({"Feature":selected_features,"Importance":model.feature_importances_}).sort_values("Importance",ascending=True)
             fig = px.bar(importance,x="Importance",y="Feature",orientation="h",color_discrete_sequence=["#2563EB"])
             plot_chart(fig,"analytics_importance",height=520)
-            st.caption("Impurity-based feature importance describes this fitted model, not causation or an explanation for an individual verdict.")
+         
 
     # 4. TRAFFIC INVESTIGATION
     elif page == "Traffic Investigation":
@@ -865,7 +865,6 @@ with page_content.container():
         elif direct_ospf:
             data=observed_data()
             st.subheader("Observed OSPF windows")
-            st.caption("Each row is a 10-second observation window. Router IDs are observed participants; a window verdict is not a router verdict.")
             cols=[c for c in ["Flow ID","Timestamp","End Timestamp","Router IDs","Router Source IPs","OSPF Area IDs","Destination IPs","Packet Count","Prediction","Confidence (%)","Extraction Note"] if c in data]
             st.dataframe(data[cols],hide_index=True,use_container_width=True,column_config={"Flow ID":st.column_config.NumberColumn("Window ID")})
             st.download_button("Download OSPF tracking CSV",data=export_csv(data),file_name="OSPF_Window_Tracking.csv",mime="text/csv")
