@@ -30,7 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scan_history_rf_provisional.db"
 RESULTS_DIR = BASE_DIR / "scan_results_rf_provisional"
 COLORS = {"Normal": "#159956", "Attack": "#E04B4B", "Not classified": "#94A3B8"}
-APP_VERSION = "2.7"
+APP_VERSION = "2.7.1"
 MYT = timezone(timedelta(hours=8))
 
 # ThreatLens visual identity. The logo comes from the included local asset.
@@ -358,7 +358,7 @@ if page == "New Scan":
         "Selected Model", SELECTABLE_MODELS, format_func=MODEL_NAMES.get,
         index=SELECTABLE_MODELS.index(model_key) if model_key in SELECTABLE_MODELS else 0, horizontal=True,
         key=f"model_choice_{st.session_state.upload_version}",
-        help="Choose one of the two independent Random Forest models."
+        help="Choose one of the two independent Random Forest models. OSPF is a provisional lab model; anomalies indicate unusual windows, not confirmed attacks or individual rogue routers."
     )
     if choice != model_key:
         reset_current("New Scan", model_key=choice)
@@ -367,11 +367,8 @@ if page == "New Scan":
         st.caption("Analyse network traffic for potential DDoS anomalies.")
     else:
         st.caption("Analyse IPv4 OSPFv2 routing messages in 10-second observation windows.")
-        st.warning("Provisional lab model trained on two capture sessions; independent accuracy is not established. An anomaly does not identify a specific rogue router.")
 elif st.session_state.results is not None and page != "Scan History":
     st.caption(f"Selected Model: {MODEL_NAMES[model_key]}")
-    if direct_ospf:
-        st.warning("Provisional OSPF window predictions are not independently validated and do not identify an attacker. Legitimate topology changes may be flagged.")
     if model_key == "ddos" and st.session_state.capture_stats is not None:
         st.caption("PCAP-based DDoS predictions are experimental; accuracy on raw captures has not been validated.")
 
@@ -768,7 +765,6 @@ with page_content.container():
             results = st.session_state.results
             st.success(f"Processing completed. {len(results):,} {record_units} classified.")
             if st.session_state.capture_stats:
-                st.caption(f"{st.session_state.removed_count:,} additional {record_units} are available for tracking without a model verdict.")
                 st.button("View Traffic Tracking",icon=":material/route:",type="primary",on_click=investigate,args=("All Traffic","Traffic tracking"))
             st.button("View Analytics", icon=":material/arrow_forward:", type="primary",
                       on_click=change_page, args=("Analytics",))
@@ -901,7 +897,6 @@ with page_content.container():
                 "Value":[str(capture["packets_total"]),str(capture["packets_tracked"]),str(capture["packets_skipped"]),str(st.session_state.removed_count),capture["capture_start"],capture["capture_end"],str(capture["truncated_packets"]),str(capture["out_of_order_packets"])]})],ignore_index=True)
         if direct_ospf:
             summary["Metric"]=summary["Metric"].str.replace("Flows","Windows",regex=False).str.replace("Flow","Window",regex=False).str.replace("flows/s","windows/s",regex=False).str.replace("Predicted Attack","Predicted Anomaly",regex=False)
-            summary=pd.concat([summary,pd.DataFrame({"Metric":["Model validation","Analysis unit"],"Value":["Provisional; independent accuracy not established; no attacker attribution","10-second OSPF observation window"]})],ignore_index=True)
         st.subheader("Scan summary")
         st.dataframe(summary,hide_index=True,use_container_width=True)
         stats = results.groupby("Prediction")[selected_features].agg(["mean","median","std","min","max"])
@@ -925,13 +920,6 @@ with page_content.container():
                 c1,c2 = st.columns([3,2])
                 c1.markdown(f"**{title}**")
                 c2.download_button("Download CSV", data=export_csv(data),file_name=filename,mime="text/csv",key=f"report_{filename}",use_container_width=True)
-        with st.expander("Monitoring Recommendations"):
-            if ddos:
-                st.markdown(f"- Review predicted abnormal {record_units}.\n- Correlate results with firewall and IDS logs.\n- Confirm suspicious activity before mitigation.")
-            elif not total:
-                st.write("No model verdict is available. Inspect Traffic Tracking and obtain a compatible capture.")
-            else:
-                st.write("Continue monitoring and review unusual endpoint patterns. A Normal prediction is not proof of safety.")
         if capture and capture.get("used_for_training"):
             st.warning("This report describes a training capture, not an independent evaluation.")
 
